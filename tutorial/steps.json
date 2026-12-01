@@ -213,7 +213,8 @@
     "qSelect:vitals"
    ],
    "target": [
-    "[data-action='queueFinishHere']",
+    "[data-action='queueDoneNext']",
+    "[data-action='queueDone']",
     "[data-action='queueServe']",
     "[data-action='qSelect'][data-args='vitals']"
    ]
@@ -308,7 +309,9 @@
    ],
    "target": [
     "[data-tour='prof-learn']",
-    "[data-tour='prof-tour']"
+    "[data-tour='prof-tour']",
+    "[data-action='profSection'][data-args='account']",
+    "[data-tour='nav-me']"
    ]
   },
   {
@@ -347,7 +350,8 @@
     "tab:home"
    ],
    "target": [
-    "[data-action='switchTo'][data-args='EXPO-117']"
+    "[data-action='switchTo'][data-args='EXPO-117']",
+    "[data-tour='nav-care']"
    ]
   },
   {

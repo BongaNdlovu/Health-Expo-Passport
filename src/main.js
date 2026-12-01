@@ -50,7 +50,7 @@ render();
 /* the secure store cleared a saved copy it could not open (its key is gone): say so once, instead of opening on
    practice data with no word about it (F-2) */
 const savedCopyDropped=(window.__secureDropped||[]).length>0;
-if(savedCopyDropped)setTimeout(()=>toast('The saved copy on this phone could not be opened, so it was cleared. Sign in to download your church’s records again.'),0);
+if(savedCopyDropped)setTimeout(()=>toast('The saved copy on this phone could not be opened, so it was cleared. Sign in to download your church’s records again.',6000),0);
 addEventListener('pagehide',()=>{if(cloud.user)saveSynced();});
 addEventListener('online',()=>{if(!cloud.client)cloudInit();else if(cloud.user)cloudSync();});
 addEventListener('offline',()=>{if(cloud.user)setCloud('offline');});   /* the network dropped: say so at once (U2) */
@@ -80,7 +80,7 @@ let lastPoll=Date.now();
 if(!window.NEWSTART_NO_CLOUD)cloudInit();
 /* What the guided tour (tutorial/tour.js) may drive: a few screen changes, and whether anyone is signed in — nothing
    that reads or changes visitor data. */
-const __tourApi = Object.freeze({ toast, switchTab, qSelect, gateDemo, closeHelp, closeSwitcher, closeQueuePick, closeCloud, closeBigScreen, overlayOpened, overlayClosed,
+const __tourApi = Object.freeze({ toast, switchTab: t => /** @type {(t: string, noQueue?: boolean) => void} */ (switchTab)(t, true), qSelect, gateDemo, closeHelp, closeSwitcher, closeQueuePick, closeCloud, closeBigScreen, overlayOpened, overlayClosed,
   get cloud(){ return { user: cloud.user ? { signedIn: true } : null, mode: cloud.mode, demo: cloud.demo }; } });
 /* One read-only picture of every state machine (STATE-MACHINES.md), for the smoke test and for agents. Dev/test builds only: it rides the internals object below. */
 const stateSnapshot = () => ({ gate: gateState(), status: cloud.status, phase: cloud.phase, busy: cloud.busy, queued: cloud.againManual ? 'manual' : cloud.againPull ? 'pull' : cloud.again ? 'push' : '', blocked: cloud.blocked, acct: acctGate(), signedIn: !!cloud.user, live: cloud.liveSt, queue: { ready: qs.ready, live: qs.rt, busy: qs.busy } });

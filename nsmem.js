@@ -59,8 +59,10 @@
     return { heapMB: pm ? +(pm.usedJSHeapSize/1048576).toFixed(1) : null, domNodes: document.getElementsByTagName("*").length,
       registry: c, cacheEntries: total, caches: cs, deviceMemoryGB: dm, lowMemoryMode: low, dataVersion: ver };
   }
+  var diagClose = null;
   function openDiag(isDemo){
     if (!isDemo) return false;
+    if (diagClose) diagClose();
     var old = document.getElementById("nsDiag"); if (old) old.remove();
     var d = document.createElement("div"); d.id = "nsDiag"; d.setAttribute("role","dialog"); d.setAttribute("aria-modal","true");
     d.setAttribute("aria-labelledby","nsDiagT"); d.className = "ns-diag";
@@ -72,10 +74,22 @@
         '<dt>Cache entries</dt><dd>' + s.cacheEntries + '</dd><dt>Device memory</dt><dd>' + s.deviceMemoryGB + ' GB' + (s.lowMemoryMode ? " (low-memory mode)" : "") + '</dd></dl>' +
         '<div class="ns-diag-b"><button type="button" id="nsDiagFree">Free memory</button><button type="button" id="nsDiagClose">Close</button></div>'; }
     d.innerHTML = body(); document.body.appendChild(d);
-    var back = document.activeElement;
-    function close(){ document.removeEventListener("keydown", key); d.remove(); try { back && back.focus(); } catch(e){} }
+    var back = document.activeElement, closed = false;
+    var ov = window.__NEWSTART && window.__NEWSTART.__internals;
+    var hasOv = !!(ov && typeof ov.overlayOpened === "function" && typeof ov.overlayClosed === "function");
+    function close(){
+      if (closed) return;
+      closed = true;
+      if (diagClose === close) diagClose = null;
+      document.removeEventListener("keydown", key);
+      d.remove();
+      if (hasOv) ov.overlayClosed("#nsDiag");
+      try { back && back.focus(); } catch(e){}
+    }
+    diagClose = close;
     function key(e){ if (e.key === "Escape") close(); }
-    document.addEventListener("keydown", key);
+    if (hasOv) ov.overlayOpened("#nsDiag", close);
+    else document.addEventListener("keydown", key);
     d.addEventListener("click", function(e){
       if (e.target.id === "nsDiagClose") close();
       else if (e.target.id === "nsDiagFree"){ trim(); d.innerHTML = body(); var f = document.getElementById("nsDiagFree"); f && f.focus(); }

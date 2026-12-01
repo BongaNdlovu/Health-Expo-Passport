@@ -17,8 +17,8 @@
  function closeOverlays(){var I=app();if(!I)return;['closeHelp','closeCloud','closeSwitcher','closeBigScreen','closeQueuePick'].forEach(function(f){try{typeof I[f]==='function'&&I[f]();}catch(e){}});}
  var ACTIONS={
   ensureDemo:function(){var I=app(),c=cloud();if(!c.user&&!c.demo&&I&&I.gateDemo){I.gateDemo();}},
-  tab:function(t){var b=document.querySelector('[data-tour="nav-'+t+'"]');if(b){b.click();return;}var I=app();I&&I.switchTab&&I.switchTab(t);},
-  journey:function(t){var I=app();if(I&&I.switchTab){I.switchTab(t);}},
+  tab:function(t){var I=app();if(t==='visit'&&I&&I.switchTab){I.switchTab('screen',true);return;}var b=document.querySelector('[data-tour="nav-'+t+'"]');if(b){b.click();return;}I&&I.switchTab&&I.switchTab(t,true);},
+  journey:function(t){var I=app();if(I&&I.switchTab){I.switchTab(t,true);}},
   qSelect:function(st){var I=app();I&&I.qSelect&&I.qSelect(st);}
  };
  function runBefore(list){closeOverlays();(list||[]).forEach(function(a){var i=a.indexOf(':'),n=i<0?a:a.slice(0,i),arg=i<0?undefined:a.slice(i+1);
@@ -67,6 +67,7 @@
  function visibleSteps(){return STEPS.filter(function(s){return !(s.demoOnly&&signedIn());});}
  async function go(i){var g=++goGen;var L=visibleSteps(),n=L.length;if(i<0)i=0;if(i>=n){return finish();}
   build();unhook();cur=i;var s=L[i];save({step:i,done:false,id:s.id});
+  if(!signedIn()&&!cloud().demo)ACTIONS.ensureDemo();
   runBefore(s.before);var f=null;for(var t=0;t<12&&!(f=find(s.target));t++)await wait(60);
   if(!s.target||!s.target.length)f=null;
   if(f){try{f.el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});}catch(e){f.el.scrollIntoView();}var pr=null;for(var k=0;k<20;k++){await wait(40);var q=f.el.getBoundingClientRect(),key=[q.left,q.top,q.width,q.height].map(Math.round).join();if(key===pr)break;pr=key;}if(g!==goGen)return;curEl=f.el;f.el.setAttribute('data-tour-active','1');}if(g!==goGen)return;[300,700,1200].forEach(function(ms){setTimeout(function(){if(g!==goGen||!root)return;if(curEl)onResize();},ms);});
@@ -85,7 +86,7 @@
  function finish(){save({done:true,step:0,skipped:false,completedAt:Date.now()});close(true);var I=app();try{I&&I.switchTab&&ACTIONS.tab('home');}catch(e){}
   toastMsg('Tour complete. Take it again any time from Profile → Settings & help.');}
  function toastMsg(m){var I=app();if(I&&typeof I.toast==='function')I.toast(m);}
- function pauseClose(){if(!root)return;save({step:Math.max(0,cur),done:false});close(true);toastMsg('Tour paused. Resume from Profile → Settings & help.');}
+ function pauseClose(){if(!root)return;if(cur<0){close(false);return;}save({step:cur,done:false});close(true);toastMsg('Tour paused. Resume from Profile → Settings & help.');}
  function close(keep){goGen++;unhook();if(root){root.classList.remove('nst-on');root.remove();root=null;}cur=-1;document.removeEventListener('keydown',onKey,true);removeEventListener('resize',onResize);removeEventListener('scroll',onResize,true);
   var I=app();if(I&&typeof I.overlayClosed==='function')I.overlayClosed('#nsTour');
   if(lastFocus&&lastFocus.focus&&document.contains(lastFocus))try{lastFocus.focus();}catch(e){}}

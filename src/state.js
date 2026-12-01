@@ -56,7 +56,7 @@ if(Array.isArray(/** @type {any} */(window).__secureWriteFail)&&/** @type {any} 
 export function storageFull(){
  if(_fullWarned)return;_fullWarned=true;
  setTimeout(()=>toast(cloud.user?'This phone\'s app storage is full — keep it online so changes upload straight away.'
-  :'This phone\'s app storage is full — recent changes may not be kept after closing the app.'),0);
+  :'This phone\'s app storage is full — recent changes may not be kept after closing the app.',6000),0);
 }
 /* a burst of taps saves 250 ms after the last one, and at least every 2 s while it lasts */
 let _pt;export function persist(){clearTimeout(_pt);_pt=setTimeout(persistNow,250);if(!_pMax)_pMax=setTimeout(()=>{_pMax=0;persistNow();},2000);}
@@ -76,7 +76,9 @@ export function migrateAttendee(a){
  for(const k of Object.keys(s)){if(readKeys().includes(k))s[k]=numOrNull(s[k]);else delete s[k];}
  if(a.age!==undefined)a=Object.assign({},a,{age:numOrNull(a.age)==null?0:numOrNull(a.age)});
  if(a.heightCm!==undefined&&a.heightCm!==null)a=Object.assign({},a,{heightCm:numOrNull(a.heightCm)});
- if(a.interests&&typeof a.interests==='object'){
+ /** @type {Record<string,any>} */
+ let interests={};
+ if(a.interests&&typeof a.interests==='object'&&!Array.isArray(a.interests)){
   const it=a.interests,keep=/** @type {Record<string,any>} */ (Object.fromEntries(Object.keys(it).filter(k=>/^[a-z]{1,12}$/.test(k)).map(k=>[k,!!it[k]])));
   /* the three text entries: the chosen church plan, and the follow-up person's id and name. Ids stay plain, names short. */
   for(const k of ['churchPlan','followUp'])if(typeof it[k]==='string'&&/^[A-Za-z0-9-]{1,64}$/.test(it[k]))keep[k]=it[k];
@@ -93,11 +95,11 @@ export function migrateAttendee(a){
   if(it.customPlan!=null){
    try{keep.customPlan=normaliseCustomPlan(it.customPlan);}catch(e){/* not a plan: not kept */}
   }
-  a=Object.assign({},a,{interests:keep});
+  interests=keep;
  }
  /* ids are interpolated into data-* attributes, so keep them to letters, digits and dashes */
  const id=String(a.id==null?'':a.id).replace(/[^A-Za-z0-9-]/g,'');
- const o=/** @type {import('./types.js').Attendee} */ (Object.assign({heightCm:null,interests:{},email:'',prayer:'',done:false},a,{id,s,email:String(a.email==null?'':a.email).trim().slice(0,200)}));   /* heightCm null, not 165: a made-up height wrote a false BMI (D2) */
+ const o=/** @type {import('./types.js').Attendee} */ (Object.assign({heightCm:null,interests:{},email:'',prayer:'',done:false},a,{id,s,interests,email:String(a.email==null?'':a.email).trim().slice(0,200)}));   /* heightCm null, not 165: a made-up height wrote a false BMI (D2) */
  /* the visit's date, sent to the database so an old record keeps its real date (see attToRow) */
  if(a.created_at!=null&&!isNaN(Date.parse(String(a.created_at))))o.created_at=new Date(String(a.created_at)).toISOString();
  else delete o.created_at;

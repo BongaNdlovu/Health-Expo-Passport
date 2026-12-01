@@ -89,17 +89,23 @@ export function renderMain(anim){
 }
 /* ================= TOAST & KEYS ================= */
 let toastTimer;
-export function toast(m){
+export function toast(m,ms=2200){
  $('#toastMsg').textContent=m;
  undoFn=null;const u=$('#toastUndo');if(u)u.classList.add('hidden');
  const t=$('#toast');t.classList.remove('opacity-0','translate-y-3');{const d=t.firstElementChild;d.style.animation='none';void d.offsetWidth;d.style.animation='dropIn .75s cubic-bezier(.34,1.5,.5,1) both';}
+ const intro=document.getElementById('intro');
+ const w=/** @type {any} */ (window);
+ if(ms>2200&&intro&&!intro.classList.contains('intro-out')){
+  w.__onIntroLeave=()=>{delete w.__onIntroLeave;const t2=$('#toast');if(t2){t2.classList.remove('opacity-0','translate-y-3');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t2.classList.add('opacity-0','translate-y-3'),ms);}};
+ }else delete w.__onIntroLeave;
  clearTimeout(toastTimer);
- toastTimer=setTimeout(()=>t.classList.add('opacity-0','translate-y-3'),2200);
+ toastTimer=setTimeout(()=>t.classList.add('opacity-0','translate-y-3'),ms);
 }
 /* a toast with an Undo action (the placement board): the button lives 6 seconds, then the offer is gone */
 let undoFn=null;
 export function toastUndo(m,fn){
  toast(m);
+ delete /** @type {any} */ (window).__onIntroLeave;
  undoFn=fn;
  const u=$('#toastUndo');
  if(u){u.classList.remove('hidden');u.onclick=()=>{const f=undoFn;undoFn=null;u.classList.add('hidden');if(f)f();};}
@@ -190,7 +196,8 @@ export function jelly(el){if(!el)return;el.classList.remove('jelly');void el.off
  let gone=false;
  /* intro-rise comes off once the app has risen: left on, #app replayed its .5s rise on later screen changes */
  const leave=()=>{if(gone)return;gone=true;document.documentElement.classList.add('intro-rise');el.classList.add('intro-out');setTimeout(()=>el.remove(),450);
-  setTimeout(()=>{try{document.documentElement.classList.remove('intro-rise');}catch(e){}},700);};
+  setTimeout(()=>{try{document.documentElement.classList.remove('intro-rise');}catch(e){}},700);
+  if(typeof (/** @type {any} */ (window)).__onIntroLeave==='function')try{(/** @type {any} */ (window)).__onIntroLeave();}catch(e){}};
  const badge=el.querySelector('.intro-badge');
  const anims=badge&&badge.getAnimations?badge.getAnimations():[];
  if(!anims.length){setTimeout(leave,Math.max(120,1100-performance.now()));return;}

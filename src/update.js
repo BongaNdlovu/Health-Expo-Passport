@@ -142,6 +142,10 @@ function hide() {
 /** The Update button. */
 export async function updateNow() {
   hide();
+  if (navigator.onLine === false && (IS_APP || !waiting)) {
+    show(IS_APP); toast('No connection — connect and tap Update again.');   /* F-12/F-21: do not reload old build or open browser offline */
+    return;
+  }
   if (IS_APP) {
     if (server && server.apk && server.apk.url) {
       const ver = serverVersion();              /* (U3) the snooze is only written once a hand-off really happened */
@@ -167,10 +171,6 @@ export async function updateNow() {
       return;
     }
     show(true); toast('Could not start the download. Try again.');   /* F-17: missing apk.url must not fail silently */
-    return;
-  }
-  if (navigator.onLine === false && !waiting) {
-    show(false); toast('No connection — connect and tap Update again.');   /* F-12: do not silently reload the old build while offline */
     return;
   }
   reloading = true;
