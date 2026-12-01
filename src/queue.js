@@ -38,7 +38,7 @@ export const QUEUE_FLOW=['bp','sugar','vitals','veg','walk','water','sleep','pla
 const QUEUE_WARN=10,QUEUE_ALERT=20;      /* minutes the longest-waiting person has stood in line: amber, then red */
 const QUEUE_WINDOW_H=18;                 /* only today's queue is loaded */
 export const queue=[];                          /* {id,attendeeId,station,status,joinedAt,calledAt,finishedAt,slot}; times in ms; slot: the place (1..N) at a station serving several at once, kept on this device */
-export const qs={ready:false,err:'',ch:null,rt:'',church:'',subbed:false,skew:0,since:'',busy:false,syncing:false,seq:1,confirm:'',pick:'',pickQ:'',renderT:null,retryT:null,names:'',
+export const qs={ready:false,err:'',ch:null,rt:'',church:'',subbed:false,skew:0,since:'',busy:false,syncing:false,syncAgain:false,syncAgainManual:false,lastFull:0,seq:1,confirm:'',pick:'',pickQ:'',renderT:null,retryT:null,names:'',
  stations:null,stationsErr:false,   /* the church's own station order (null = the built-ins) / the table is missing on this database */
  edit:null,editBusy:false,
  histCut:false};                    /* this desk holds only the newest finished entries (qPruneHistory): its Finished count is a floor */         /* the Stations sheet's draft order while it is open */
@@ -53,6 +53,8 @@ export const qStations=()=>qs.stations&&qs.stations.length?qs.stations:QUEUE_STA
 /* the route after Done: the church's order when they set one, else the built-in route (Blood Pressure first).
    Kitchen Pharmacy and Prayer are never routed to automatically — they stay hand-added stops. */
 export const qFlow=()=>qs.stations&&qs.stations.length?qs.stations.filter(k=>QUEUE_FLOW.includes(k)):QUEUE_FLOW;
+/* the Stations sheet's default / "Usual order" draft: BP-first route order, then the optional stops (C-21) */
+const QUEUE_USUAL=[...QUEUE_FLOW,...QUEUE_STATIONS.filter(k=>!QUEUE_FLOW.includes(k))];
 /* the letter and colour of each line, for the Stations sheet (the same ones the booths and station cards use) */
 const QUEUE_GLYPH={vitals:['VI','sky'],bp:['BP','blush'],sugar:['SU','sand'],veg:['NU','sage'],walk:['EX','mint'],water:['WA','aqua'],sleep:['SL','lilac'],kitchen:['KP','sage'],plan:['NS','lilac'],prayer:['PR','aqua']};
 
@@ -464,18 +466,22 @@ function qFail(err){
 export async function queueJoin(att,st,say){
  if(!qGate())return false;
  if(qActive(att,st)){toast(`${qName(att)} is already in this line`);return false;}
+ const gen=cloud.gen;
  let ok=false;
  await qRun(async()=>{
+  if(gen!==cloud.gen)return;
   if(!qLive()){
    queue.push({id:'L'+(qs.seq++),attendeeId:qSafe(att),station:st,status:'waiting',joinedAt:Date.now(),calledAt:0,finishedAt:0});ok=true;
   }else{
    const {data,error}=await cloud.client.from('queue_entries').insert({attendee_id:att,station:st}).select().single();
+   if(gen!==cloud.gen)return;
    if(error){if(error.code==='23505'){toast(`${qName(att)} is already in this line`);queueSync();}else qFail(error);return;}
    qApply(data);ok=true;
   }
   const n=qList(st,'waiting').length;
   if(say!==null)toast(say?say(n):`${firstName(qName(att))} added · ${n===1?'next up':n+' waiting'}`);   /* null: the caller says it */
  });
+ if(gen!==cloud.gen)return false;
  qAfter();return ok;
 }
 /* The person now being served: the entry, null when nobody is waiting, undefined when the call did not happen (the
@@ -483,13 +489,16 @@ export async function queueJoin(att,st,say){
    happened. slot: the place to call them into (Call next → Place 2), else the first free one. */
 async function qCall(st,quiet,slot){
  if(!qGate())return undefined;
+ const gen=cloud.gen;
  let e;
  await qRun(async()=>{
+  if(gen!==cloud.gen)return;
   if(!qLive()){
    e=qList(st,'waiting')[0]||null;
    if(e){e.status='serving';e.calledAt=Date.now();e.finishedAt=0;e.slot=0;}
   }else{
    const {data,error}=await cloud.client.rpc('queue_call_next',{p_station:st});
+   if(gen!==cloud.gen)return;
    if(error)return qFail(error);
    e=null;
    if(data&&data.length){qApply(data[0]);e=queue.find(x=>x.id===qSafe(data[0].id))||null;}
@@ -499,6 +508,7 @@ async function qCall(st,quiet,slot){
   if(!e){toast('Nobody is waiting here');return;}
   toast(`Next: ${qName(e.attendeeId)} · ${e.attendeeId}${qAt(e)}`);
  });
+ if(gen!==cloud.gen)return undefined;
  qAfter();return e;
 }
 export async function queueCallNext(st){
@@ -507,7 +517,9 @@ export async function queueCallNext(st){
 }
 async function qMove(id,to,from,msg){
  if(!qGate())return;
+ const gen=cloud.gen;
  await qRun(async()=>{
+  if(gen!==cloud.gen)return;
   const e=queue.find(x=>x.id===id);
   if(!e||!from.includes(e.status))return;
   if(!qLive()){
@@ -517,6 +529,7 @@ async function qMove(id,to,from,msg){
    if(to==='done'||to==='left')e.finishedAt=t;
   }else{
    const {data,error}=await cloud.client.from('queue_entries').update({status:to}).eq('id',id).in('status',from).select();
+   if(gen!==cloud.gen)return;
    if(error)return qFail(error);
    if(!data.length){toast('Someone else just changed that one');queueSync();return;}
    qApply(data[0]);
@@ -524,11 +537,14 @@ async function qMove(id,to,from,msg){
   const fresh=queue.find(x=>x.id===id)||e;   /* (Q3) re-read before the words: another desk can change the entry while the update is in the air */
   if(msg)toast(msg(fresh));
  });
+ if(gen!==cloud.gen)return;
  qAfter();
 }
 export const queueServe=id=>qMove(id,'serving',['waiting'],e=>`Next: ${qName(e.attendeeId)} · ${e.attendeeId}${qAt(e)}`);
 export async function queueDone(id){
+ const gen=cloud.gen;
  await qMove(id,'done',['serving'],e=>`${firstName(qName(e.attendeeId))} finished ✓`);
+ if(gen!==cloud.gen)return;
  const e=queue.find(x=>x.id===id);
  if(e&&e.status==='done')await queueFlowNext(e.attendeeId,e.station);
 }
@@ -548,11 +564,22 @@ export async function qStartAsk(id, k) {
   toast(`All places at ${QUEUE_SHORT[st]} are busy — ${firstName(qName(id))} stays in line`);
   return;
  }
- if (await queueStart(id, st)) qAsked.set(key, 'started');
+ const gen = cloud.gen;
+ qAsked.set(key, 'pending');
+ let ok = false;
+ try {
+  ok = await queueStart(id, st);
+ } finally {
+  if (gen === cloud.gen) {
+   if (ok) qAsked.set(key, 'started');
+   else if (qAsked.get(key) === 'pending') qAsked.delete(key);
+  }
+ }
 }
 /* Opening Results, Plan or Send home: the check stations still serving this visitor are finished and they move on
    (Send home also finishes the counselling and optional stops). */
 export async function qLeaveServing(att, t) {
+ const gen = cloud.gen;
  let ids = queue
   .filter(e => e.attendeeId === att && e.status === 'serving' && (t === 'send' || QUEUE_CHECKS[e.station]))
   .map(e => e.id);
@@ -561,11 +588,14 @@ export async function qLeaveServing(att, t) {
  }
  let msg = [];
  for (let id of ids) {
+  if (gen !== cloud.gen) return;
   let r = await qFinish(id);
+  if (gen !== cloud.gen) return;
   if (r) {
    msg.push(`${QUEUE_SHORT[r.st]} done${r.moved}`);
   }
  }
+ if (gen !== cloud.gen) return;
  if (msg.length) {
   toast(`${firstName(qName(att))}: ${msg.join(' · ')}`);
  }
@@ -577,25 +607,30 @@ export async function qLeaveServing(att, t) {
 /* finish a person being served and put them in their next line; null when the finish did not go through, else what to
    say about it. No toast of its own: each caller makes one message. */
 async function qFinish(id){
+ const gen=cloud.gen;
  const e=queue.find(x=>x.id===id);
  if(!e||e.status!=='serving')return null;
  const st=e.station,att=e.attendeeId,who=firstName(qName(att));
  await qMove(id,'done',['serving'],null);
+ if(gen!==cloud.gen)return null;
  const d=queue.find(x=>x.id===id);
  if(!d||d.status!=='done')return null;
  const next=nextFlowStation(att,st),skipped=qSkippedBetween(att,st,next);
  let moved=skipped.length?` · ${skipped.map(k=>QUEUE_SHORT[k]).join(', ')} skipped (readings in)`:'',nextId='';
  if(next&&!qActive(att,next)){
   const joined=await queueJoin(att,next,null);
+  if(gen!==cloud.gen)return null;
   moved+=joined?` · now in the ${QUEUE_SHORT[next]} line`:` · add them to the ${QUEUE_SHORT[next]} line by hand`;
   if(joined)nextId=(qActive(att,next)||{}).id||'';
  }
  return {st,who,moved,nextId};
 }
 export async function queueDoneNext(id){
+ const gen=cloud.gen;
  const r=await qFinish(id);
- if(!r)return;
+ if(gen!==cloud.gen||!r)return;
  const full=qFree(r.st)<=0,c=full?null:await qCall(r.st,true);
+ if(gen!==cloud.gen)return;
  /* the Done is saved; only calling the next person failed, and qFail has just said "nothing was changed" (C-3) */
  if(c===undefined){toast(`${r.who} finished ✓${r.moved} · the next person was not called — tap Call next`);return;}
  toast(`${r.who} finished ✓${r.moved} · ${c?`Next: ${qName(c.attendeeId)} · ${c.attendeeId}${qAt(c)}`:full?'all places are busy':'nobody else is waiting'}`);
@@ -627,10 +662,11 @@ function leaveAdd(att){
 const qLabels=list=>{const n=list.map(e=>QUEUE_SHORT[e.station]||e.station).filter((x,i,a)=>a.indexOf(x)===i);return n.length>1?n.slice(0,-1).join(', ')+' and '+n[n.length-1]+' lines':n[0]+' line';};
 /* What to add to the "visit complete" message: '' when they were in no line. */
 export async function queueFinishVisit(att){
- const mode=qMode(),open=qOpenFor(att);
+ const gen=cloud.gen,mode=qMode(),open=qOpenFor(att);
  if(mode==='demo'||(mode==='live'&&qCan())){
   if(!open.length)return '';
-  for(const e of open)await qMove(e.id,'left',['waiting','serving'],null);
+  for(const e of open){if(gen!==cloud.gen)return '';await qMove(e.id,'left',['waiting','serving'],null);}
+  if(gen!==cloud.gen)return '';
   const gone=open.filter(e=>{const x=queue.find(y=>y.id===e.id);return !x||x.status==='left';});
   const stuck=open.filter(e=>!gone.includes(e));
   if(stuck.length){const saved=leaveAdd(att);   /* (Q4) a note that could not be kept must not promise a retry */
@@ -647,20 +683,28 @@ let leaving=false;
 const leaveAgain=new Set();
 async function flushLeaves(){
  if(leaving||!qLive()||!qCan()||!cloud.churchId)return;
- const mine=leaveRead()[cloud.churchId];
+ const cid=cloud.churchId,gen=cloud.gen;
+ const mine=leaveRead()[cloud.churchId];   /* synchronous at entry (= cid), before any await */
  if(!mine||!mine.length)return;
  leaving=true;leaveAgain.clear();
  try{
   const keep=[];
   for(const att of mine){
-   for(const e of qOpenFor(att))await qMove(e.id,'left',['waiting','serving'],null);
+   for(const e of qOpenFor(att)){
+    if(gen!==cloud.gen||cloud.churchId!==cid)return;
+    await qMove(e.id,'left',['waiting','serving'],null);
+    if(gen!==cloud.gen||cloud.churchId!==cid)return;
+   }
+   if(gen!==cloud.gen||cloud.churchId!==cid)return;
    if(qOpenFor(att).length)keep.push(att);
   }
+  if(gen!==cloud.gen||cloud.churchId!==cid)return;
   const o=leaveRead();                                            /* (Q2) re-read at write time and merge: a leave added mid-flush (a finish visit during the awaits below) is kept, not overwritten */
-  const out=keep.concat((o[cloud.churchId]||[]).filter(a=>!mine.includes(a)||leaveAgain.has(a)&&!keep.includes(a)));   /* a visitor re-added mid-flush stays too */
-  if(out.length)o[cloud.churchId]=out;else delete o[cloud.churchId];
+  const out=keep.concat((o[cid]||[]).filter(a=>!mine.includes(a)||leaveAgain.has(a)&&!keep.includes(a)));   /* a visitor re-added mid-flush stays too */
+  if(out.length)o[cid]=out;else delete o[cid];
   leaveWrite(o);
  }finally{leaving=false;}
+ if(gen!==cloud.gen||cloud.churchId!==cid)return;
  qAfter();
 }
 /* The readings each line needs, in the passport's keys (height is the passport's own field). All of them in lights the Finish
@@ -712,13 +756,15 @@ export function queueConfirmGaps(a){
    seconds: back in line (same place), or out of the line again for a walk-up. */
 export async function queueStart(att,st){
  if(!qGate())return false;
+ const gen=cloud.gen;
  let e=qActive(att,st),added=false;
- if(!e){if(!await queueJoin(att,st,null))return false;e=qActive(att,st);added=true;}
+ if(!e){if(!await queueJoin(att,st,null))return false;if(gen!==cloud.gen)return false;e=qActive(att,st);added=true;}
  if(!e||e.status!=='waiting')return false;
  await qMove(e.id,'serving',['waiting'],null);
+ if(gen!==cloud.gen)return false;
  const d=queue.find(x=>x.id===e.id);
  if(!d||d.status!=='serving')return false;
- toastUndo(`${firstName(qName(att))}: ${QUEUE_SHORT[st]} started`,()=>{queueUndoStart(e.id,added);});
+ toastUndo(`${firstName(qName(att))}: ${QUEUE_SHORT[st]} started`,()=>{if(gen!==cloud.gen)return;queueUndoStart(e.id,added);});
  qAfter();
  return true;
 }
@@ -732,6 +778,7 @@ async function queueUndoStart(id,added){
    the queue screen), which also takes back the skipped mark. */
 export async function queueFinishHere(att,st){
  if(!qGate())return;
+ const gen=cloud.gen;
  const e=queue.find(x=>x.attendeeId===att&&x.station===st&&x.status==='serving');
  if(!e)return;
  const a=attendees.find(x=>x.id===att),miss=a?qMiss(a,st).map(k=>QUEUE_LONG[k]):[];
@@ -739,20 +786,28 @@ export async function queueFinishHere(att,st){
  if(miss.length){
   const yes=await confirmAsk({title:`Done at ${QUEUE_SHORT[st]}?`,
    body:`${miss.join(' and ')} ${miss.length>1?'are':'is'} not recorded yet. Mark ${firstName(qName(att))} done here anyway?`,label:'Done anyway',cancelLabel:'Keep going'});
-  if(!yes)return;
+  if(!yes||gen!==cloud.gen)return;
   skipped=qSkip(a,st);
  }
  const r=await qFinish(e.id);
+ if(gen!==cloud.gen)return;
  if(!r){if(skipped)qUnskip(a,st);qAfter();return;}
- toastUndo(`${r.who}: ${QUEUE_SHORT[st]} done ✓${r.moved}`,()=>{if(skipped)qUnskip(a,st);queueUndoFinish(e.id,r.nextId);});
+ toastUndo(`${r.who}: ${QUEUE_SHORT[st]} done ✓${r.moved}`,()=>{queueUndoFinish(e.id,r.nextId,a,st,skipped,gen);});
  qAfter();
 }
 /* back with the volunteer; the line they were put in next is left again, unless they have already been called there */
-async function queueUndoFinish(id,nextId){
+async function queueUndoFinish(id,nextId,a,st,skipped,gen){
+ if(gen!=null&&gen!==cloud.gen)return;
  if(!qGate())return;
+ const g=cloud.gen;
  await qMove(id,'serving',['done'],x=>`${firstName(qName(x.attendeeId))} is back with you at ${QUEUE_SHORT[x.station]}`);
+ if(g!==cloud.gen)return;
+ const reopened=queue.find(x=>x.id===id);
+ if(!reopened||reopened.status!=='serving')return;
+ if(skipped)qUnskip(a,st);
  const n=nextId&&queue.find(x=>x.id===nextId);
  if(n&&n.status==='waiting')await qMove(nextId,'left',['waiting'],null);
+ if(g===cloud.gen)qAfter();
 }
 /* The footer's "Next in line" for a volunteer who works one station: calls whoever has waited longest at that line and opens
    their passport (called = started). Nobody waiting, or no connection: it opens the registration form, as the button always
@@ -762,31 +817,39 @@ export async function queueNextInLine(st){
   if(qCan())toast(`Nobody is waiting at ${QUEUE_SHORT[st]||st}`);
   registerNew();return;
  }
+ const gen=cloud.gen;
  const e=await qCall(st,false);
+ if(gen!==cloud.gen)return;
  if(e)switchTo(e.attendeeId);
 }
 /* An abrupt stop, with the visitor here: Put back in line (they will return, same place, readings kept), or They left (out
    of every line; the visit is not marked complete). The second can be taken back for 6 seconds. */
 export async function queueCancelHere(att,st){
  if(!qGate())return;
+ const gen=cloud.gen;
  const e=queue.find(x=>x.attendeeId===att&&x.station===st&&x.status==='serving');
  if(!e)return;
  const who=firstName(qName(att));
  const r=await confirmAsk({title:`Stop at ${QUEUE_SHORT[st]}?`,
   body:`${who} has stopped part-way. Put them back in the line, keeping their place, or take them out of every line because they left?`,
   label:'Put back in line',alt:'They left',cancelLabel:'Keep going'});
+ if(gen!==cloud.gen)return;
  if(r==='alt'){
   const open=qOpenFor(att).map(x=>({id:x.id,status:x.status,station:x.station}));
-  for(const o of open)await qMove(o.id,'left',['waiting','serving'],null);
+  for(const o of open){if(gen!==cloud.gen)return;await qMove(o.id,'left',['waiting','serving'],null);}
+  if(gen!==cloud.gen)return;
   const gone=open.filter(o=>{const x=queue.find(y=>y.id===o.id);return x&&x.status==='left';});
-  if(gone.length)toastUndo(`${who} left · taken out of the ${qLabels(gone)}`,()=>{queueRestore(gone);});
+  if(gone.length)toastUndo(`${who} left · taken out of the ${qLabels(gone)}`,()=>{if(gen!==cloud.gen)return;queueRestore(gone);});
   qAfter();
  }else if(r)await queueBack(e.id);
 }
 async function queueRestore(list){
  if(!qGate())return;
- for(const o of list)await qMove(o.id,o.status==='serving'?'serving':'waiting',['left'],null);
- toast('Back in the lines');
+ const gen=cloud.gen;
+ for(const o of list){if(gen!==cloud.gen)return;await qMove(o.id,o.status==='serving'?'serving':'waiting',['left'],null);}
+ if(gen!==cloud.gen)return;
+ const back=list.filter(o=>{const x=queue.find(y=>y.id===o.id);return x&&x.status!=='left';});
+ if(back.length)toast(back.length===list.length?'Back in the lines':`Back in the ${qLabels(back)} — others could not be restored`);
 }
 /* the Start / Finish rows in the passport's footer. scope: a station key for a volunteer who works one station, '' for a
    volunteer doing every check (then every line the visitor is in), null when the station has no queue line (no strip). */
@@ -902,11 +965,13 @@ export function queueRemove(id){
 /* a visitor removed from the list leaves every line they are still in: queue_entries has no link to the visitor row.
    If the queue cannot change right now (loading, offline, errored or busy), note the badge for flushLeaves (B-8). */
 export async function queueLeaveFor(attendeeId){
- const mode=qMode(),open=qOpenFor(attendeeId);
+ const gen=cloud.gen,mode=qMode(),open=qOpenFor(attendeeId);
  if(mode!=='demo'&&!qCan()){leaveAdd(attendeeId);return;}
  for(const entry of open){
+  if(gen!==cloud.gen)return;
   await qMove(entry.id,'left',['waiting','serving'],null);   /* null: no toast per line; the caller says what happened */
  }
+ if(gen!==cloud.gen)return;
  if(mode!=='demo'&&qOpenFor(attendeeId).length)leaveAdd(attendeeId);
 }
 /* Finished and removed entries are history: they only feed the "Finished" count and the average time per person.
@@ -920,25 +985,29 @@ export const qOverCount=()=>queue.filter(qOver).length;
 export const qMayClear=()=>qMode()==='demo'||isAdminAcct();
 export async function queueClearHistory(){
  if(!qMayClear()){toast('This can’t be done from this account.');return;}
+ const gen=cloud.gen;
  let n=qOverCount();   /* the loaded page's count: the fallback while the server is silent */
  if(cloud.user&&cloud.churchId&&cloud.client){
   try{
    const {count,error}=await cloud.client.from('queue_entries').select('id',{count:'exact',head:true}).eq('church_id',cloud.churchId).in('status',['done','left']);   /* (Q3) the server also knows entries older than this screen's load window */
+   if(gen!==cloud.gen)return;
    if(!error&&typeof count==='number')n=count;
-  }catch(e){console.warn('queue:',e);}   /* (Q4) the server did not answer: count what is loaded instead */
+  }catch(e){if(gen!==cloud.gen)return;console.warn('queue:',e);}   /* (Q4) the server did not answer: count what is loaded instead */
  }
  if(!n){toast('Nothing to clear');return;}
  if(!qGate())return;
  const yes=await confirmAsk({title:'Clear finished entries?',
   body:`${n} finished or removed ${n===1?'entry goes':'entries go'} from the queue for every desk, for good. Nobody waiting or being served is touched. The average time per person starts again from estimates.`,
   label:'Clear',danger:true});
- if(!yes)return;
+ if(!yes||gen!==cloud.gen)return;
  let cleared=0,refused=false;
  await qRun(async()=>{
+  if(gen!==cloud.gen)return;
   if(!qLive()){
    for(let i=queue.length-1;i>=0;i--)if(qOver(queue[i])){queue.splice(i,1);cleared++;}
   }else{
    const {data,error}=await cloud.client.from('queue_entries').delete().in('status',['done','left']).select('id');
+   if(gen!==cloud.gen)return;
    if(error){if(error.code==='42501')toast('This sign-in is not allowed to clear the queue');else qFail(error);return;}
    const gone=new Set(data.map(r=>qSafe(r.id)));
    for(let i=queue.length-1;i>=0;i--)if(gone.has(queue[i].id))queue.splice(i,1);
@@ -947,9 +1016,14 @@ export async function queueClearHistory(){
   if(cleared){if(!qOverCount())qs.histCut=false;toast(`${cleared} finished ${cleared===1?'entry':'entries'} cleared`);}
   else refused=true;
  });
+ if(gen!==cloud.gen)return;
  /* the database deletes nothing for someone who is not a church admin, and says nothing about it: read the line
     again to tell "another desk already cleared them" from "not allowed" */
- if(refused){await queueSync(true);toast(qOverCount()?'Nothing was cleared. This can’t be done from this account.':'Nothing to clear');}
+ if(refused){
+  await queueSync(true);
+  if(gen!==cloud.gen)return;
+  toast(qOverCount()?'Nothing was cleared. This can’t be done from this account.':'Nothing to clear');
+ }
  qAfter();
 }
 /* Tapping a station card opens its panel — who is being served and who is waiting, by name — which sits under the
@@ -968,64 +1042,92 @@ export function qSelect(k){
    this database) leaves the built-in lines standing and is only said so in the Stations sheet — the queue itself
    must keep working, so it is never a queue error. */
 export async function qStationsFetch(){
- if(!cloud.churchId)return;
- let r;try{r=await cloud.client.from('queue_stations').select('stations').eq('church_id',cloud.churchId).maybeSingle();}catch(e){qs.stationsErr=true;return;}
+ const gen=cloud.gen,cid=cloud.churchId;
+ if(!cid||!cloud.client)return;
+ let r;try{r=await cloud.client.from('queue_stations').select('stations').eq('church_id',cid).maybeSingle();}catch(e){if(gen!==cloud.gen)return;qs.stationsErr=true;return;}
+ if(gen!==cloud.gen)return;
  if(r.error){qs.stationsErr=String(r.error.code||'')!=='PGRST116';return;}   /* 116 is "no row", which is the built-ins, not a fault */
  qs.stationsErr=false;
  qs.stations=r.data?qSanitizeStations(r.data.stations):null;
 }
-export async function queueSync(manual){
- if(!cloud.client||!cloud.user||qs.syncing)return;
- qs.syncing=true;
- /* the session can end or change while this waits on the server (cloud.gen moves on every sign-out, expiry and
-    account switch). A sync whose session is gone writes nothing: its rows are the previous church's line (C-1). */
- const gen=cloud.gen;
- try{
-  const clock=await cloud.client.rpc('queue_now');
-  if(gen!==cloud.gen)return;
-  if(clock.error)throw clock.error;
-  qs.skew=qT(clock.data)-Date.now();
-  const first=!qs.ready||!!manual,col=first?'joined_at':'updated_at';
-  const from=first?new Date(qNow()-QUEUE_WINDOW_H*36e5).toISOString():(qs.since||new Date(qNow()-QUEUE_WINDOW_H*36e5).toISOString());
-  const rows=[];
-  for(let p=0;p<100;p++){
-   const {data,error}=await cloud.client.from('queue_entries').select('*').gte(col,from).order(col).order('id').range(p*500,p*500+499);
-   if(gen!==cloud.gen)return;
-   if(error)throw error;
-   rows.push(...data);if(data.length<500)break;
-  }
-  /* a full re-read empties the list, and the place each served person is at lives only on this device (qApply
-     keeps it for an entry it already holds): carry the places across (C-5) */
-  const placeOf=new Map();
-  if(first){
-   for(const e of queue){if(e.slot&&e.status==='serving')placeOf.set(e.id,e.slot);}
-   queue.length=0;qs.since='';qs.histCut=false;
-  }
-  rows.forEach(qApply);
-  for(const e of queue){if(e.status==='serving'&&placeOf.has(e.id))e.slot=placeOf.get(e.id);}
-  if(!qs.since)qs.since=from;
-  await qStationsFetch();     /* the church's own board: one row, read with the lines. A missing table is not a queue failure. */
-  if(gen!==cloud.gen){queueReset();return;}   /* the board it just read was the previous church's too */
-  qs.ready=true;qs.err='';clearTimeout(qs.retryT);qs.retryT=null;   /* a retry that is still due is not wanted now (Q6) */
-  startQueueRealtime();healthLive('queue',qs.rt);
-  setTimeout(flushLeaves,0);                 /* visits finished while the queue could not change: leave their lines now */
- }catch(err){
-  if(gen!==cloud.gen)return;                 /* a failure of the gone session says nothing about this one */
-  console.warn('queue sync:',err);
-  const msg=String((err&&err.message)||err||'');
-  if(err&&(err.code==='PGRST205'||err.code==='PGRST202'||err.code==='42P01'||err.code==='42883'||/schema cache|could not find the (table|function)/i.test(msg)))
-   {qs.ready=false;qs.err='The live queue isn’t switched on for your church yet. Ask your church admin to contact the app’s support.';clearTimeout(qs.retryT);qs.retryT=null;}
-  else if(!navigator.onLine||/failed to fetch|networkerror|load failed|network request/i.test(msg)){if(!qs.ready){qs.err='Could not reach the server yet — retrying.';clearTimeout(qs.retryT);qs.retryT=setTimeout(queueSync,15000+Math.round(Math.random()*15000));}}   /* a failed first load retries by itself (Q6) */
-  else if(err&&(err.code==='42501'||/row-level security|permission denied/i.test(msg)))
-   {qs.ready=false;qs.err='This sign-in is not approved for the queue.';clearTimeout(qs.retryT);qs.retryT=null;}
-  else if(!qs.ready){qs.err='The queue could not load.';clearTimeout(qs.retryT);qs.retryT=setTimeout(queueSync,15000+Math.round(Math.random()*15000));}   /* a failed first load retries by itself (Q6) */
-  healthFromError('queue',err,isMissingErr(err)?(missingName(err)||'queue_entries'):'');
- }finally{
-  qs.syncing=false;qAfter();
-  /* a sign-in that arrived while the gone session's sync was still out was turned away at the top: run it now */
-  const sessionChanged=gen!==cloud.gen;
-  if(sessionChanged&&cloud.user)setTimeout(queueSync,0);
+let syncP=null;
+export function queueSync(manual){
+ if(!cloud.client||!cloud.user)return Promise.resolve();
+ if(qs.syncing){
+  qs.syncAgain=true;
+  if(manual)qs.syncAgainManual=true;
+  return syncP||Promise.resolve();
  }
+ qs.syncing=true;
+ let wantManual=!!manual;
+ const run=(async()=>{
+  /* the session can end or change while this waits on the server (cloud.gen moves on every sign-out, expiry and
+     account switch). A sync whose session is gone writes nothing: its rows are the previous church's line (C-1). */
+  let gen=cloud.gen;
+  try{
+   for(;;){
+    qs.syncAgain=false;qs.syncAgainManual=false;
+    gen=cloud.gen;
+    if(!cloud.client||!cloud.user)return;
+    try{
+     const clock=await cloud.client.rpc('queue_now');
+     if(gen!==cloud.gen)return;
+     if(clock.error)throw clock.error;
+     qs.skew=qT(clock.data)-Date.now();
+     const first=!qs.ready||wantManual,col=first?'joined_at':'updated_at';
+     const from=first?new Date(qNow()-QUEUE_WINDOW_H*36e5).toISOString():(qs.since||new Date(qNow()-QUEUE_WINDOW_H*36e5).toISOString());
+     const rows=[];
+     for(let p=0;p<100;p++){
+      const {data,error}=await cloud.client.from('queue_entries').select('*').gte(col,from).order(col).order('id').range(p*500,p*500+499);
+      if(gen!==cloud.gen)return;
+      if(error)throw error;
+      rows.push(...data);if(data.length<500)break;
+     }
+     /* a full re-read empties the list, and the place each served person is at lives only on this device (qApply
+        keeps it for an entry it already holds): carry the places across (C-5) */
+     const placeOf=new Map();
+     if(first){
+      for(const e of queue){if(e.slot&&e.status==='serving')placeOf.set(e.id,e.slot);}
+      queue.length=0;qs.since='';qs.histCut=false;
+     }
+     rows.forEach(qApply);
+     for(const e of queue){if(e.status==='serving'&&placeOf.has(e.id))e.slot=placeOf.get(e.id);}
+     if(!qs.since)qs.since=from;
+     await qStationsFetch();     /* the church's own board: one row, read with the lines. A missing table is not a queue failure. */
+     if(gen!==cloud.gen)return;  /* the board it just read was the previous church's too (C-16: do not wipe the new session or Demo queue) */
+     if(first)qs.lastFull=Date.now();
+     qs.ready=true;qs.err='';clearTimeout(qs.retryT);qs.retryT=null;   /* a retry that is still due is not wanted now (Q6) */
+     startQueueRealtime();healthLive('queue',qs.rt);
+     setTimeout(flushLeaves,0);                 /* visits finished while the queue could not change: leave their lines now */
+    }catch(err){
+     if(gen!==cloud.gen)return;                 /* a failure of the gone session says nothing about this one */
+     console.warn('queue sync:',err);
+     const msg=String((err&&err.message)||err||'');
+     if(err&&(err.code==='PGRST205'||err.code==='PGRST202'||err.code==='42P01'||err.code==='42883'||/schema cache|could not find the (table|function)/i.test(msg)))
+      {qs.ready=false;qs.err='The live queue isn’t switched on for your church yet. Ask your church admin to contact the app’s support.';clearTimeout(qs.retryT);qs.retryT=null;}
+     else if(!navigator.onLine||/failed to fetch|networkerror|load failed|network request/i.test(msg)){if(!qs.ready){qs.err='Could not reach the server yet — retrying.';clearTimeout(qs.retryT);qs.retryT=setTimeout(queueSync,15000+Math.round(Math.random()*15000));}}   /* a failed first load retries by itself (Q6) */
+     else if(err&&(err.code==='42501'||/row-level security|permission denied/i.test(msg)))
+      {qs.ready=false;qs.err='This sign-in is not approved for the queue.';clearTimeout(qs.retryT);qs.retryT=null;}
+     else if(!qs.ready){qs.err='The queue could not load.';clearTimeout(qs.retryT);qs.retryT=setTimeout(queueSync,15000+Math.round(Math.random()*15000));}   /* a failed first load retries by itself (Q6) */
+     healthFromError('queue',err,isMissingErr(err)?(missingName(err)||'queue_entries'):'');
+    }
+    if(gen!==cloud.gen||!qs.syncAgain||!cloud.client||!cloud.user)break;
+    wantManual=qs.syncAgainManual;
+   }
+  }finally{
+   qs.syncing=false;
+   if(syncP===run)syncP=null;
+   /* a sign-in that arrived while the gone session's sync was still out was turned away at the top: run it now */
+   const sessionChanged=gen!==cloud.gen;
+   if(!sessionChanged)qAfter();
+   if(sessionChanged){
+    qs.syncAgain=false;qs.syncAgainManual=false;
+    if(cloud.user)setTimeout(queueSync,0);
+   }
+  }
+ })();
+ syncP=run;
+ return run;
 }
 function startQueueRealtime(){
  if(qs.ch&&qs.church===cloud.churchId)return;
@@ -1035,11 +1137,14 @@ function startQueueRealtime(){
  /* inserts and updates filtered to this church on the server, deletes unfiltered (see startRealtime in account.js) */
  const mine=cloud.churchId?{filter:'church_id=eq.'+cloud.churchId}:{};
  const onQ=p=>{
+  if(qs.ch!==ch)return;
   if(p.eventType==='DELETE'){
    /* A delete event carries only the row's id (the table does not keep full old rows), so the church cannot be checked
       from it. Queue row ids are UUIDs, unique across churches, and this list holds only this church's rows: a delete is
       matched by id, so a line changed on another desk does not stay on screen until the next manual sync. */
-   const id=qSafe(p.old&&p.old.id),i=queue.findIndex(e=>e.id===id);if(i>=0)queue.splice(i,1);}
+   const id=qSafe(p.old&&p.old.id),i=queue.findIndex(e=>e.id===id);
+   if(i>=0){queue.splice(i,1);if(!qOverCount())qs.histCut=false;}
+  }
   else if(p.new&&p.new.id)qApply(p.new);
   else return;
   qRefresh();
@@ -1047,12 +1152,13 @@ function startQueueRealtime(){
  ch.on('postgres_changes',{event:'INSERT',schema:'public',table:'queue_entries',...mine},onQ)
    .on('postgres_changes',{event:'UPDATE',schema:'public',table:'queue_entries',...mine},onQ)
    .on('postgres_changes',{event:'DELETE',schema:'public',table:'queue_entries'},onQ);
+ qs.ch=ch;qs.church=cloud.churchId;
  ch.subscribe(st=>{
+  if(qs.ch!==ch)return;
   qs.rt=st;healthLive('queue',st);
   if(st==='SUBSCRIBED'){if(qs.subbed)queueSync(true);qs.subbed=true;}    /* reconnected: read the whole line again. "Changes since" cannot show an entry another desk deleted while this one was away (C-4) */
   qRefresh();
  });
- qs.ch=ch;qs.church=cloud.churchId;
 }
 /* out of sight: drop the channel but keep the lines on the device (pauseRealtime in account.js); qs.subbed stays
    set, so the channel that reopens on return re-reads whatever changed meanwhile */
@@ -1077,12 +1183,16 @@ export function seedDemoQueue() {
   queue.push({ id: `L${qs.seq++}`, attendeeId: a, station, status: 'waiting', joinedAt: t - m * 60000, calledAt: 0, finishedAt: 0 });
  }
 }
+let editSaveSeq=0;
 export function queueReset(){
  if(qs.ch&&cloud.client){try{cloud.client.removeChannel(qs.ch);}catch(e){}}
  qs.ch=null;qs.rt='';qs.church='';qs.subbed=false;qs.ready=false;qs.err='';clearTimeout(qs.retryT);qs.retryT=null;qs.since='';qs.skew=0;qs.confirm='';
- qs.stations=null;qs.stationsErr=false;qs.edit=null;qs.editBusy=false;   /* the next church's board is its own */
+ qs.syncAgain=false;qs.syncAgainManual=false;qs.lastFull=0;
+ qs.stations=null;qs.stationsErr=false;qs.edit=null;qs.editBusy=false;editSaveSeq++;   /* the next church's board is its own */
  qs.histCut=false;qAsked.clear();   /* and so are its counts and its "Start…?" answers: badge numbers repeat across churches (C-6) */
  queue.length=0;
+ closeQueuePick();
+ closeBigScreen();
 }
 function qRefresh(){clearTimeout(qs.renderT);qs.renderT=setTimeout(qAfter,150);}
 /* while the lines are live and realtime is healthy, the station order is re-read quietly on the same slow tick: an
@@ -1090,8 +1200,9 @@ function qRefresh(){clearTimeout(qs.renderT);qs.renderT=setTimeout(qAfter,150);}
    (a listener on a table the database has not been updated with would break the queue's own channel). */
 async function qStationsPoll(){
  if(!qLive()||qs.rt!=='SUBSCRIBED')return;
- const was=JSON.stringify(qStations());
+ const gen=cloud.gen,was=JSON.stringify(qStations());
  try{await qStationsFetch();}catch(e){}
+ if(gen!==cloud.gen)return;
  if(JSON.stringify(qStations())!==was){
   if(state.qStation&&!qStations().includes(state.qStation))state.qStation=qStations()[0]||'';
   qAfter();
@@ -1106,12 +1217,16 @@ export function qAfter(){
 /* ---------- adding a visitor to a line ---------- */
 export function openQueuePick(st){
  if(!qGate())return;
- qs.pick=st;qs.pickQ='';
+ qs.pick=st;qs.pickQ='';qs.edit=null;
  $('#queueHead').innerHTML=`<h3 class="display text-base font-extrabold">Add to ${esc(QUEUE_SHORT[st]||(BOOTH(st)||{}).label||st)}</h3>
   <input id="qq" type="search" placeholder="Search by name, badge or phone" data-on-input="queue-filter" class="field mt-2.5" autocomplete="off">`;
  qRenderPick();showModal('#queueModal',closeQueuePick);
 }
-export function closeQueuePick(){hideModal('#queueModal');qs.pick='';qs.edit=null;qs.editBusy=false;}
+export function closeQueuePick(){
+ if($('#queueModal'))hideModal('#queueModal');
+ qs.pick='';qs.pickQ='';qs.edit=null;
+ const l=$('#queueList');if(l)l.innerHTML='';
+}
 
 /* ---------- the Stations sheet (church admins and the app owner) ----------
    Which lines are on the board, and in which order — the board, the big screen and the route visitors walk after
@@ -1120,12 +1235,14 @@ export const qMayEditStations=()=>qMode()!=='demo'&&(isAdminAcct()||!!(cloud.acc
 export function qStationsOpen(){
  if(!qMayEditStations())return;
  switchTab('queue');
- qs.pick='';qs.pickQ='';qs.edit={list:[...qStations()]};qs.editBusy=false;
+ qs.pick='';qs.pickQ='';qs.edit={list:qs.stations&&qs.stations.length?[...qs.stations]:[...QUEUE_USUAL]};
  qStationsRender();showModal('#queueModal',closeQueuePick);
 }
 function qStationsRender(){
  if(!qs.edit)return;
  const draft=qs.edit.list,off=QUEUE_STATIONS.filter(k=>!draft.includes(k));
+ const start=draft.filter(k=>QUEUE_FLOW.includes(k))[0];
+ const startNote=start?`${esc(QUEUE_SHORT[start]||start)} is where a new visitor starts.`:'No automatic start line is on the board — new visitors are added to lines by hand.';
  const row=(k,on,i)=>{
   const g=QUEUE_GLYPH[k]||['', 'mint'];
   const btn=(act,arg,lab,dis,cls)=>`<button class="q-mini ${cls||'q-mini-soft'}" data-action="${act}" data-args="${esc(arg)}"${dis?' disabled':''} aria-label="${lab}">${lab}</button>`;
@@ -1137,7 +1254,7 @@ function qStationsRender(){
   </div>`;
  };
  $('#queueHead').innerHTML=`<h3 class="display text-base font-extrabold">Stations on the queue</h3>
-  <p class="q-note" style="margin-top:.45rem">The order here is the board, the big screen, and the route visitors walk after Done. ${QUEUE_SHORT[draft[0]]||'The first line'} is where a new visitor starts.</p>
+  <p class="q-note" style="margin-top:.45rem">The order here is the board, the big screen, and the route visitors walk after Done. ${startNote}</p>
   ${qs.stationsErr?'<p class="q-note" style="color:#b3261e">Your church’s database does not have the queue-stations table yet — run the latest supabase/schema.sql in Supabase, then try again. The app’s usual lines are showing meanwhile.</p>':''}
   <div class="mt-2.5 grid grid-cols-2 gap-2">
    <button class="btn btn-glass py-2 text-[11px] text-[#5b7178]" data-action="q-st-reset">Usual order</button>
@@ -1166,12 +1283,13 @@ export function qStToggle(k){
 /* the app's own board and route, for a church that wants to start over */
 export function qStReset(){
  if(!qs.edit)return;
- qs.edit.list=[...QUEUE_STATIONS];
+ qs.edit.list=[...QUEUE_USUAL];
  qStationsRender();
 }
 export async function qStationsSave(){
  if(!qs.edit||qs.editBusy)return;
- const list=qs.edit.list;
+ const gen=cloud.gen;
+ const list=[...qs.edit.list];
  if(!list.length){toast('Keep at least one station on the queue.');return;}
  if(!qGate())return;
  /* anyone still in a line that is going away is taken out of it — say so before it happens */
@@ -1182,28 +1300,31 @@ export async function qStationsSave(){
   const yes=await confirmAsk({title:'Take lines off the board?',
    body:`${open.length} ${open.length===1?'person is still':'people are still'} in the ${lines} line${lines.includes(',')?'s':''}. Saving takes them out of ${lines.includes(',')?'those lines':'it'}.`,
    label:'Save anyway',danger:true});
-  if(!yes)return;
+  if(!yes||gen!==cloud.gen)return;
  }
- const gen=cloud.gen;
- qs.editBusy=true;qStationsRender();
+ if(qs.editBusy)return;
+ const seq=++editSaveSeq;
+ qs.editBusy=true;if(qs.edit)qStationsRender();
  const r=await (async()=>{try{return await cloud.client.rpc('set_queue_stations',{p_stations:list});}catch(e){return {error:e};}})();
+ if(editSaveSeq===seq)qs.editBusy=false;
  if(gen!==cloud.gen)return;
- qs.editBusy=false;
  if(r.error){
   const msg=String(r.error.message||''),code=String(r.error.code||'');
   if(!navigator.onLine||/failed to fetch|networkerror|load failed|network request/i.test(msg))toast('No connection — the stations cannot be saved until you are back online');
   else if(code==='42883'||code==='PGRST202'||/could not find the function|schema cache/i.test(msg))toast('The database needs the latest schema.sql — run it in Supabase, then try again');
   else toast(code==='42501'?msg:('Stations could not be saved: '+msg));
-  qStationsRender();return;
+  if(qs.edit)qStationsRender();return;
  }
  qs.stations=qSanitizeStations(list);
  if(state.qStation&&!qStations().includes(state.qStation))state.qStation=qStations()[0]||'';
  const closed=Number(r.data)||0;
- closeQueuePick();qAfter();queueSync();
+ if(qs.edit)closeQueuePick();
+ qAfter();queueSync();
  toast(`Stations saved for every desk ✓${closed?` · ${closed} ${closed===1?'person was':'people were'} taken out of removed lines`:''}`);
 }
-export function qFilterPick(v){qs.pickQ=v;qRenderPick();}
+export function qFilterPick(v){if(!qs.pick)return;qs.pickQ=v;qRenderPick();}
 function qRenderPick(){
+ if(!qs.pick)return;
  const rows=visitorsToShow(qs.pickQ),el=$('#queueList');
  if(!rows.length){el.innerHTML=`<p class="q-empty">${String(qs.pickQ||'').trim()?'Nobody matches that.':'No visitors yet — register the first one.'}</p>`;return;}
  el.innerHTML=rows.map(a=>{
@@ -1216,7 +1337,12 @@ function qRenderPick(){
    <span class="${here?'chip chip-ok':'q-mini q-mini-soft'}">${here?(here.status==='serving'?'Being served':'In line ✓'):'Add'}</span>
   </button>`}).join('');
 }
-export async function qPickAdd(id){if(qs.pick)await queueJoin(id,qs.pick);qRenderPick();}
+export async function qPickAdd(id){
+ const gen=cloud.gen,st=qs.pick;
+ if(!st)return;
+ await queueJoin(id,st);
+ if(gen===cloud.gen&&qs.pick===st)qRenderPick();
+}
 
 /* ---------- screen ---------- */
 /* [kind, text for staff, short text for the big screen] */
@@ -1237,7 +1363,7 @@ export function qStateBar(mode){
 }
 
 /* ---------- big screen ---------- */
-const tvOpen=()=>!$('#tv').classList.contains('hidden');
+const tvOpen=()=>{const tv=$('#tv');return !!tv&&!tv.classList.contains('hidden');};
 function renderBigScreen(){
  const [k,,short]=qStateInfo(qMode());
  const st=$('#tvState');st.className='q-tv-sub '+k;st.innerHTML=`<i></i>${esc(short)}`;
@@ -1261,13 +1387,13 @@ export function openBigScreen(){
  qWake();
 }
 export function closeBigScreen(){
- $('#tv').classList.add('hidden');
+ const tv=$('#tv');if(tv)tv.classList.add('hidden');
  try{if(document.fullscreenElement){const p=document.exitFullscreen();if(p&&p.catch)p.catch(()=>{});}}catch(e){}
  if(qs.wake){try{qs.wake.release();}catch(e){}qs.wake=null;}
  overlayClosed('#tv');
 }
 /* keep a TV from going to sleep */
-async function qWake(){try{if(navigator.wakeLock&&tvOpen()&&!qs.wake){qs.wake=await navigator.wakeLock.request('screen');qs.wake.addEventListener('release',()=>{qs.wake=null;});}}catch(e){}}
+async function qWake(){try{if(navigator.wakeLock&&tvOpen()&&!qs.wake){const w=await navigator.wakeLock.request('screen');if(!tvOpen()){try{w.release();}catch(e){}return;}qs.wake=w;qs.wake.addEventListener('release',()=>{qs.wake=null;});}}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&tvOpen())qWake();});
 function qCard(k,st,sel){
  if(st.tone==='loading'||qMode()==='loading')return `<button data-action="qSelect" data-args="${esc(k)}" class="q-card q-card-${st.tone} ${sel?'q-card-sel':''}" aria-pressed="${sel}">
@@ -1357,5 +1483,5 @@ export function viewQueue(){
    registered with the memory layer (nsmem.js), which pauses page timers while the app is hidden. */
 (window.NSMem?window.NSMem.every.bind(null,'page'):setInterval)(()=>{
  if(!(state.tab==='queue'||tvOpen())||document.hidden)return;
- if(qs.ready&&qs.rt!=='SUBSCRIBED')queueSync();else{qStationsPoll();qAfter();}
+ if(qs.ready&&qs.rt!=='SUBSCRIBED')queueSync(Date.now()-qs.lastFull>=60000);else{qStationsPoll();qAfter();}
 },20000);
