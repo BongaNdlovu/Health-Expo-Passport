@@ -60,8 +60,9 @@ export function tierProgress(v){
  const nx=nextTier(v); if(!nx)return {pct:100,expoPct:100,hourPct:100,needExpos:0,needHours:0,blockedBy:null};
  const e=volExpos(v),h=volHours(v);
  const expoPct=Math.min(1,e/nx.minExpos),hourPct=Math.min(1,h/nx.minHours);
+ const needHours=h<nx.minHours?Math.ceil(Math.round((nx.minHours-h)*100)/10)/10:0;
  return {pct:Math.round(Math.min(expoPct,hourPct)*100),expoPct,hourPct,
-   needExpos:Math.max(0,nx.minExpos-e),needHours:Math.max(0,Math.round((nx.minHours-h)*10)/10),
+   needExpos:Math.max(0,nx.minExpos-e),needHours,
    blockedBy:expoPct<hourPct?'expos':hourPct<expoPct?'hours':null};
 }
 /* Human sentence for what still stands between a volunteer and the next badge. */
@@ -96,10 +97,12 @@ const lvPill=v=>{const t=badgeTier(v),lv=volLevel(v);return lv?`Lv ${lv} · ${es
 /* ---------- shared bits ---------- */
 /* local calendar date as YYYY-MM-DD (toISOString is UTC, which is yesterday for the first hours of a South African day) */
 export const todayStr=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
-const fmtDate=s=>{if(!s)return '—';const d=new Date(s);return isNaN(d.getTime())?s:d.toLocaleDateString('en-ZA',{day:'numeric',month:'short'});};
-const fmtDateLong=s=>{if(!s)return 'date to be confirmed';const d=new Date(s);return isNaN(d.getTime())?s:d.toLocaleDateString('en-ZA',{weekday:'long',day:'numeric',month:'long',year:'numeric'});};
+const localDate=s=>new Date(typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s.trim())?s.trim()+'T00:00:00':s);
+const fmtDate=s=>{if(!s)return '—';const d=localDate(s);return isNaN(d.getTime())?s:d.toLocaleDateString('en-ZA',{day:'numeric',month:'short'});};
+const fmtDateLong=s=>{if(!s)return 'date to be confirmed';const d=localDate(s);return isNaN(d.getTime())?s:d.toLocaleDateString('en-ZA',{weekday:'long',day:'numeric',month:'long',year:'numeric'});};
 export function daysTo(dateStr){
- const d=new Date(dateStr); if(isNaN(d.getTime()))return null;
+ if(!dateStr)return null;
+ const d=localDate(dateStr); if(isNaN(d.getTime()))return null;
  const a=new Date();a.setHours(0,0,0,0);d.setHours(0,0,0,0);
  return Math.round((d.getTime()-a.getTime())/86400000);
 }
@@ -381,7 +384,9 @@ export const myLeadBooth=()=>{
 };
 async function volRpc(fn,args,done){
  if(!cloud.client)return null;
+ const gen=cloud.gen;
  let r;try{r=await cloud.client.rpc(fn,args||{});}catch(e){r={error:e};}
+ if(gen!==cloud.gen)return null;
  if(r.error){toast(isOfflineErr(r.error.message)?'No connection — try again when you are online.':(r.error.message||'That did not work.'));return null;}
  if(done)toast(done);
  return r;
@@ -452,19 +457,21 @@ function adminPledgeHTML(v){
 }
 export async function adminDeregister(){
  const v=placedVol();if(!v)return;
+ const gen=cloud.gen;
  const yes=await confirmAsk({title:`Deregister ${firstName(v.name)}?`,
   body:v.status==='checkedin'?'They are already checked in for this expo. Their check-in, station and shift are cleared; their pledge stays on the team list.'
    :'Their station, shift and registration are cleared; their pledge stays on the team list.',
   label:'Deregister',danger:v.status==='checkedin'});
- if(!yes)return;
- if(await volRpc('admin_deregister',{p_vol:v.id},`${firstName(v.name)} deregistered`)){await afterPlace();rerenderPlace();}
+ if(!yes||gen!==cloud.gen)return;
+ if(await volRpc('admin_deregister',{p_vol:v.id},`${firstName(v.name)} deregistered`)&&gen===cloud.gen){await afterPlace();rerenderPlace();}
 }
 export async function adminUnpledge(){
  const v=placedVol();if(!v)return;
+ const gen=cloud.gen;
  const yes=await confirmAsk({title:`Remove ${firstName(v.name)}'s pledge?`,
   body:'They come off the team list for good, with their station and history. They can pledge again later.',label:'Remove',danger:true});
- if(!yes)return;
- if(await volRpc('admin_unpledge',{p_vol:v.id},'Pledge removed')){closePlaceSheet();await afterPlace();}
+ if(!yes||gen!==cloud.gen)return;
+ if(await volRpc('admin_unpledge',{p_vol:v.id},'Pledge removed')&&gen===cloud.gen){closePlaceSheet();await afterPlace();}
 }
 export const rerenderPlace=()=>{const el=state.placeId&&$('#placeBody');if(el)el.innerHTML=placeSheetHTML();};
 export async function placeMove(booth){
@@ -495,17 +502,17 @@ export async function placeSwap(otherId){
 }
 export async function placeRelease(){
  const v=placedVol();if(!v)return;
- const from=v.booth;
+ const from=v.booth,gen=cloud.gen;
  /* D-6: taking a checked-in volunteer off their station erases their check-in too (Undo cannot restore check-in) */
  if(v.status==='checkedin'){
   const yes=await confirmAsk({title:`Take ${firstName(v.name)} off ${boothLabel(from)}?`,
    body:'They are already checked in for this expo. Taking them off their station clears their check-in and registration; their pledge stays on the team list.',
    label:'Take off station',danger:true});
-  if(!yes)return;
+  if(!yes||gen!==cloud.gen)return;
  }
  const r=await volRpc('release_volunteer',{p_vol:v.id});
- if(!r)return;
- await afterPlace();rerenderPlace();
+ if(!r||gen!==cloud.gen)return;
+ await afterPlace();if(gen!==cloud.gen)return;rerenderPlace();
  if(from)toastUndo(`${firstName(v.name)} taken off ${boothLabel(from)}`,()=>volRpc('place_volunteer',{p_vol:v.id,p_booth:from}).then(async r2=>{if(r2){await afterPlace();rerenderPlace();}}));
 }
 /* G-2: check-in on the day, by an admin or the team leader of the volunteer's station (check_in_volunteer in
@@ -940,6 +947,7 @@ export function saveVolunteer(){
   volunteers.push(rec);state.volId=id;
   toast(placed?`${firstName(name)} registered at ${boothLabel(rec.booth)} ✓`:`Pledge received — ${firstName(name)} ✓`);
  }else{
+  const hadPref=(v.pref||[]).length>0;
   Object.assign(v,{name,phone,email:d.email,pledgeExpos:d.pledgeExpos,skills:[...d.skills],
    pref:[...d.pref],pref2:d.pref2,availability:[...d.avail],shirt:d.shirt,emergency:d.emergency,notes:d.notes});
   /* the placement is the admin's (or the reader's own-station) call — the same rule as a new row (H2): a plain staff
@@ -948,7 +956,7 @@ export function saveVolunteer(){
   const ownStation=!!myLeadBooth()&&v.booth===myLeadBooth();   /* a leader's own station: keep it or clear it, both allowed */
   if(isAdminAcct()||!cloudStaff||ownStation||(!v.booth&&mayPlaceHere)){
    if(registered){v.status=v.status==='checkedin'?'checkedin':'registered';v.booth=v.booth||d.pref[0];v.registeredOn=v.registeredOn||today;}
-   else if(v.status!=='checkedin'){v.status='prospect';v.booth=null;}   /* status and station agree */
+   else if(hadPref&&v.status!=='checkedin'&&(!v.lead||isAdminAcct()||!cloudStaff)){if(v.lead)v.role='';v.status='prospect';v.booth=null;v.lead=false;}   /* status and station agree; never demote when pref was already empty, and clear lead with booth (D-16) */
   }
   toast('Saved ✓');
  }
@@ -1384,7 +1392,10 @@ function printCardInApp(){
  const P=window.Capacitor.Plugins.CardPrinter;
  if(!P){toast('Printing is not available in this version of the app');return;}
  printBusy=true;
- Promise.resolve(P.print({html,name:'Health Expo card '+A().id}))
+ let p;
+ try{p=P.print({html,name:'Health Expo card '+A().id});}
+ catch(e){printBusy=false;toast('Could not open printing: '+(e&&e.message||e));return;}
+ Promise.resolve(p)
   .catch(e=>toast('Could not open printing: '+(e&&e.message||e)))
   .finally(()=>{printBusy=false;});
 }

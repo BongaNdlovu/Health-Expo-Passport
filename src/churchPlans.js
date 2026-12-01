@@ -19,7 +19,7 @@ import { confirmAsk } from './feedback.js';
    church's own, never as the app's, and the app's safety rules (red-range warning, keep taking your pills, the help
    line for sleep and stress) always come with it. In practice mode DEMO_CHURCH_PLANS stand in. */
 export const CHURCH_PLANS_KEY='newstart.churchplans.v1';
-let planSaving=false;   /* one plan save in flight; a second submit is dropped (E10) */
+let planSaving=-1;   /* generation of the in-flight plan save; a second submit is dropped (E10, D-17) */
 export const DEMO_CHURCH_PLANS=[
  {id:'demo-joints',church_id:'demo',problem:'Joint pain',title:'Easing stiff, painful joints',
   note:'This is an example plan from a practice church.',
@@ -200,7 +200,8 @@ export function editChurchPlan(cid,id){
  renderAcct();
 }
 export async function saveChurchPlan(e,cid){
- if(planSaving)return;   /* a second submit while the first save is in flight (E10) */
+ const gen=cloud.gen;
+ if(planSaving===gen)return;   /* a second submit while the first save is in flight (E10) */
  e.preventDefault();
  const v=id=>(($('#'+id)||{}).value||'').trim(),ed=cloud.planEdit||{};
  const problem=v('cpProblem')==='own'?v('cpOwn'):v('cpProblem');
@@ -210,21 +211,22 @@ export async function saveChurchPlan(e,cid){
  if(!actions.length){toast('Add at least one thing to do.');return;}
  if(ed.id){const S=cloud[cid===myChurchId()?'plans':'adminPlans'];
   if(!(S&&S.list.some(p=>p.id===ed.id))){toast('That plan is no longer on the list. Refresh and try again.');return;}}   /* an edit whose plan row is gone must not silently become a new plan (P2b) */
- planSaving=true;
+ planSaving=gen;
  try{
   const r=await acctRpc('save_church_plan',{p_church:cid,p_id:ed.id||null,p_problem:problem,p_title:v('cpTitle'),p_actions:actions,p_note:v('cpNote')},'Plan saved ✓');
-  if(!r)return;
+  if(gen!==cloud.gen||!r)return;
   cloud.planEdit=null;
   await loadChurchPlans(cid,cid===myChurchId()?'plans':'adminPlans');
- }finally{planSaving=false;}
+ }finally{if(planSaving===gen)planSaving=-1;}
 }
 export async function deleteChurchPlan(cid,id){
  const S=cloud[cid===myChurchId()?'plans':'adminPlans'],cp=S&&S.list.find(p=>p.id===id);
  if(!cp){toast('That plan is no longer on the list. Refresh and try again.');return;}   /* a row gone from the list must not reach the RPC (P2b) */
+ const gen=cloud.gen;
  const yes=await confirmAsk({title:'Delete this plan?',
   body:`“${cp?cp.title:''}” goes for good. Visitors it was sent to go back to the app’s plan.`,label:'Delete',danger:true});
- if(!yes)return;
- if(await acctRpc('delete_church_plan',{p_id:id},'Plan deleted'))await loadChurchPlans(cid,cid===myChurchId()?'plans':'adminPlans');
+ if(!yes||gen!==cloud.gen)return;
+ if(await acctRpc('delete_church_plan',{p_id:id},'Plan deleted')&&gen===cloud.gen)await loadChurchPlans(cid,cid===myChurchId()?'plans':'adminPlans');
 }
 
 /* ================= FOLLOW-UP PEOPLE =================
@@ -235,10 +237,12 @@ export async function deleteChurchPlan(cid,id){
 export const FOLLOWUP_MAX=5;
 const DEMO_FOLLOWUPS=[{user_id:'demo-f1',full_name:'Grace Dlamini',phone:'082 111 2233'},
  {user_id:'demo-f2',full_name:'Peter Naidoo',phone:'083 444 5566'},{user_id:'demo-f3',full_name:'Lerato Mokoena',phone:'071 777 8899'}];
+let followupsBusyGen=-1;
+const followupsBusyFor=cid=>cloud.followupsBusy===cid&&followupsBusyGen===cloud.gen;
 export function followupList(){
  if(inPractice())return DEMO_FOLLOWUPS;
  const cid=myChurchId();
- if(cid&&cloud.client&&(!cloud.followups||cloud.followups.cid!==cid)&&cloud.followupsBusy!==cid)loadFollowups(cid);
+ if(cid&&cloud.client&&(!cloud.followups||cloud.followups.cid!==cid)&&!followupsBusyFor(cid))loadFollowups(cid);
  return cloud.followups&&cloud.followups.cid===cid?cloud.followups.list:[];
 }
 /* `key` keeps the platform admin's view of another church apart from this device's own church */
@@ -247,9 +251,11 @@ async function loadFollowups(cid,key){
  const errKey=key+'Err';
  if(cloud[errKey]&&cloud[errKey].cid===cid&&Date.now()-cloud[errKey].at<30000)return;   /* offline renders re-fire the load; hold 30 s between tries (E11) */
  if(!cid||!cloud.client)return;
- if(key==='followups')cloud.followupsBusy=cid;
+ const gen=cloud.gen;
+ if(key==='followups'){cloud.followupsBusy=cid;followupsBusyGen=gen;}
  let r;try{r=await cloud.client.rpc('church_followups',{p_church:cid});}catch(e){r={error:e};}
- if(key==='followups')cloud.followupsBusy='';
+ if(gen!==cloud.gen)return;   /* stale response from a prior session: drop it without clobbering followupsBusy (D-13) */
+ if(key==='followups'&&cloud.followupsBusy===cid)cloud.followupsBusy='';
  const list=!r.error&&Array.isArray(r.data)?r.data:null;
  if(!list){
   if(cloud[key]&&cloud[key].cid===cid)return;        /* offline or an older database: keep what we have */
@@ -264,12 +270,14 @@ async function loadFollowups(cid,key){
 /* the Church screen's follow-up ids for this church, or null while they load */
 export function followupsFor(cid){
  const own=cid===myChurchId(),key=own?'followups':'adminFollowups',S=cloud[key];
- if(!S||S.cid!==cid){if(!(own&&cloud.followupsBusy===cid))loadFollowups(cid,key);return null;}
+ if(!S||S.cid!==cid){if(!(own&&followupsBusyFor(cid)))loadFollowups(cid,key);return null;}
  return S.list.map(p=>p.user_id);
 }
 export async function setFollowup(uid,on){
  if(!on&&!uid){toast('Pick a follow-up person first.');return;}   /* an empty uid in a REMOVE must not silently clear (P2b) */
+ const gen=cloud.gen;
  const r=await acctRpc('set_followup',{p_user:uid,p_on:on},on?'Now a follow-up person ✓':'No longer a follow-up person');
+ if(gen!==cloud.gen)return;
  const cid=cloud.members&&cloud.members.cid;
  if(r&&cid)await loadFollowups(cid,cid===myChurchId()?'followups':'adminFollowups');
 }
@@ -357,12 +365,13 @@ export function inviteBox(cid,c){
    <div class="mt-1.5 flex gap-3"><button class="tap-link" data-action="copyInvite">Copy</button><button class="tap-link" data-action="shareInvite">Share</button></div></div>`:''}
   <button class="tap-link mt-2 text-rose-700" data-action="cancelInvites" data-args="${qSafe(cid)}">Cancel all invite links</button>`;
 }
-let inviteBusy=false;   /* one invite request in flight: a double tap must not mint unseen live links (P3-5) */
+let inviteBusy=-1;   /* generation of the in-flight invite request: a double tap must not mint unseen live links (P3-5, D-15) */
 export async function makeInvite(cid,role){
- if(inviteBusy)return;
- inviteBusy=true;
- let r;try{r=await acctRpc('create_church_invite',{p_church:cid,p_role:role});}finally{inviteBusy=false;}
- if(!r||!r.data)return;
+ const gen=cloud.gen;
+ if(inviteBusy===gen)return;
+ inviteBusy=gen;
+ let r;try{r=await acctRpc('create_church_invite',{p_church:cid,p_role:role});}finally{if(inviteBusy===gen)inviteBusy=-1;}
+ if(gen!==cloud.gen||!r||!r.data)return;
  cloud.inviteLink={cid,role,link:(IS_APP?APP_SITE:location.origin+location.pathname)+'?join='+r.data};
  renderAcct();copyInvite();
 }
@@ -377,9 +386,10 @@ export function shareInvite(){
  if(navigator.share)navigator.share({text:t}).catch(()=>{});else window.open('https://wa.me/?text='+encodeURIComponent(t),'_blank');
 }
 export async function cancelInvites(cid){
+ const gen=cloud.gen;
  const yes=await confirmAsk({title:'Cancel every invite link?',
   body:'Anyone who has not used theirs yet will need a new one.',label:'Cancel links',danger:true});
- if(!yes)return;
- if(await acctRpc('cancel_church_invites',{p_church:cid},'Invite links cancelled')){cloud.inviteLink=null;renderAcct();}
+ if(!yes||gen!==cloud.gen)return;
+ if(await acctRpc('cancel_church_invites',{p_church:cid},'Invite links cancelled')&&gen===cloud.gen){cloud.inviteLink=null;renderAcct();}
 }
 /* HUE_N (per-tab hue) now lives next to SERVE_TABS in the shell section below */
