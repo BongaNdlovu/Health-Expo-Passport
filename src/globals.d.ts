@@ -26,5 +26,8 @@ interface Window {
   __secureReady?: boolean;
   /** keys whose saved value could not be decrypted at start and was cleared (index.html secureStore) */
   __secureDropped?: string[];
+  /** keys whose encrypted write to localStorage failed (index.html secureStore / src/state.js) */
+  __secureWriteFail?: string[];
+  __appBooted?: boolean;
   __bootApp?: (() => void) | null;
 }

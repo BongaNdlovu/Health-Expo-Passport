@@ -30,6 +30,9 @@ for (const n of LIBS) {
   if (got !== sri) problems.push(`${copy} does not match the pinned hash for ${url}`);
 }
 for (const f of ['fonts.css']) if (!fs.existsSync(path.join(vendor, f))) problems.push(`vendor/${f} is missing`);
+const nsmemDist = path.join(root, 'dist', 'nsmem.js');
+if (!fs.existsSync(nsmemDist)) problems.push('dist/nsmem.js is missing — run tools/build.js first');
+else if (/NS_DEV_BUILD\s*=\s*true/.test(fs.readFileSync(nsmemDist, 'utf8'))) problems.push('dist/nsmem.js has NS_DEV_BUILD = true — rebuild without NS_DEV_BUILD=1 before packaging the app (H-3)');
 if (problems.length) { console.error('NOT built:\n - ' + problems.join('\n - ')); process.exit(1); }
 
 fs.rmSync(www, { recursive: true, force: true });

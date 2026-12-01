@@ -4,6 +4,7 @@
 # NEWSTART-Expo/keystore-key), so the app installs over the current one. Capacitor 8 needs Java 21: the portable JDK in
 # %LOCALAPPDATA%\expo-build-tools\jdk-21 is used unless JAVA_HOME already points at one.
 $ErrorActionPreference = 'Stop'
+Remove-Item Env:\NS_DEV_BUILD -ErrorAction SilentlyContinue
 
 if (-not ('NewstartCred' -as [type])) {
   Add-Type -TypeDefinition @'
@@ -106,6 +107,8 @@ try {
   if ($signStatus -ne 0) { throw 'apksigner failed' }
   Remove-Item $aligned -Force
 
-  & (Join-Path $tools.FullName 'apksigner.bat') verify --verbose --print-certs $signed | Select-String 'Verifies|SHA-256|v1 scheme|v2 scheme|v3 scheme'
+  $verifyOut = & (Join-Path $tools.FullName 'apksigner.bat') verify --verbose --print-certs $signed
+  if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed (exit $LASTEXITCODE)" }
+  $verifyOut | Select-String 'Verifies|SHA-256|v1 scheme|v2 scheme|v3 scheme'
   '{0}  {1:N0} bytes' -f $signed, (Get-Item $signed).Length
 } finally { Pop-Location }

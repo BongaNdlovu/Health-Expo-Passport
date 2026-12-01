@@ -4,31 +4,51 @@
    copy already read instead of fetching and reading all 4.6 MB again. A deploy starts new isolates, so a new video is
    never served from an old copy. A failed read is forgotten so the next request tries again. */
 const videoBuf = new Map();
-function readOnce(path, res) {
-  if (!videoBuf.has(path)) videoBuf.set(path, res.arrayBuffer().catch(e => { videoBuf.delete(path); throw e; }));
-  else res.body && res.body.cancel();
-  return videoBuf.get(path);
+function readOnce(path, getRes, fetchGet) {
+  if (videoBuf.has(path)) {
+    if (getRes && getRes.body) getRes.body.cancel();
+    return videoBuf.get(path);
+  }
+  /* I-1: never cache HEAD responses or 0-byte buffers; on a cold HEAD+Range, fetch the full GET copy once. */
+  const p = (getRes ? Promise.resolve(getRes) : fetchGet().then(r => {
+    if (!r || r.status !== 200) throw new Error('range fetch ' + (r ? r.status : 'empty'));
+    return r;
+  })).then(r => r.arrayBuffer()).then(buf => {
+    if (!buf || buf.byteLength === 0) videoBuf.delete(path);
+    return buf;
+  }).catch(e => { videoBuf.delete(path); throw e; });
+  videoBuf.set(path, p);
+  return p;
 }
 export default {
   async fetch(request, env) {
     const res = await env.ASSETS.fetch(request);
-    const isVideo = new URL(request.url).pathname.endsWith('.mp4');
-    if (!isVideo || res.status !== 200) return res;
+    const url = new URL(request.url);
+    const isVideo = url.pathname.endsWith('.mp4');
+    if (!isVideo || res.status !== 200 || (request.method !== 'GET' && request.method !== 'HEAD')) return res;
+    const isHead = request.method === 'HEAD';
     const headers = new Headers(res.headers);
     headers.set('Accept-Ranges', 'bytes');
     const range = request.headers.get('Range');
-    if (!range) return new Response(res.body, { status: 200, headers });
+    if (!range) return new Response(isHead ? null : res.body, { status: 200, headers });
     const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
-    const buf = await readOnce(new URL(request.url).pathname, res), size = buf.byteLength;
-    let start = m && m[1] !== '' ? +m[1] : NaN, end = m && m[2] !== '' ? +m[2] : size - 1;
-    if (m && m[1] === '' && m[2] !== '') { start = Math.max(0, size - +m[2]); end = size - 1; }   /* bytes=-N: the last N bytes */
-    if (!m || isNaN(start) || start >= size || end < start) {
+    /* I-2 (RFC 9110 §14.2): ignore unknown units, multi-range, or syntactically invalid Range headers and serve 200 OK. */
+    if (!m || (m[1] === '' && m[2] === '')) {
+      return new Response(isHead ? null : res.body, { status: 200, headers });
+    }
+    if (isHead && res.body) res.body.cancel();
+    const buf = await readOnce(url.pathname, isHead ? null : res, () => env.ASSETS.fetch(new Request(request.url, { method: 'GET' })));
+    const size = buf.byteLength;
+    let start = m[1] !== '' ? +m[1] : NaN, end = m[2] !== '' ? +m[2] : size - 1;
+    if (m[1] === '' && m[2] !== '') { start = Math.max(0, size - +m[2]); end = size - 1; }   /* bytes=-N: the last N bytes */
+    if (isNaN(start) || start >= size || end < start) {
+      headers.delete('Content-Length');
       headers.set('Content-Range', 'bytes */' + size);
       return new Response(null, { status: 416, headers });
     }
     end = Math.min(end, size - 1);
     headers.set('Content-Range', 'bytes ' + start + '-' + end + '/' + size);
     headers.set('Content-Length', String(end - start + 1));
-    return new Response(request.method === 'HEAD' ? null : buf.slice(start, end + 1), { status: 206, headers });
+    return new Response(isHead ? null : buf.slice(start, end + 1), { status: 206, headers });
   }
 };

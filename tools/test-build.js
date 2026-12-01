@@ -23,6 +23,7 @@ const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(dist, 'sw.js'), 'utf8');
 const headers = fs.readFileSync(path.join(dist, '_headers'), 'utf8');
 const version = JSON.parse(fs.readFileSync(path.join(dist, 'version.json'), 'utf8'));
+const nsmem = fs.readFileSync(path.join(dist, 'nsmem.js'), 'utf8');
 
 console.log('\n1. version.json');
 ok('names a build', /^[0-9a-f]{10}$/.test(String(version.version || '')), version.version);
@@ -55,7 +56,11 @@ ok('version.json may be read by the packaged app (CORS) and nothing else gets th
   ok('the CSP lets the app read the website\'s version.json (connect-src names the site)', !!site && connect.split(/\s+/).includes(new URL(site).origin), connect);
 }
 ok('sw.js is never cached', /\/sw\.js[\s\S]{0,60}no-cache/.test(headers));
-ok('the APK is served as an attachment', /\/newstart\.apk[\s\S]{0,120}Content-Disposition: attachment/.test(headers));
+const hasApk = !!version.apk;
+ok(hasApk ? 'the APK is served as an attachment' : 'no APK header block when APK is absent (H-2)',
+  hasApk
+    ? fs.existsSync(path.join(dist, 'newstart.apk')) && /\/newstart\.apk[\s\S]{0,120}Content-Disposition: attachment/.test(headers)
+    : !fs.existsSync(path.join(dist, 'newstart.apk')) && !/\/newstart\.apk\b/.test(headers));
 ok('the page sends a CSP', /Content-Security-Policy:/.test(headers) && /http-equiv="Content-Security-Policy"/.test(html));
 {
   /* the browser matches a CSP host source with a path by exact path, or by prefix when it ends in "/" — a
@@ -76,7 +81,10 @@ ok('the update banner', /id="updateBar"/.test(html) && /data-action="updateNow"/
 ok('the confirmation sheet', /id="confirmSheet"/.test(html) && /data-action="confirmYes"/.test(html));
 ok('the Profile/account sheet', /id="acctSheet"/.test(html) && /data-action="closeAcct"/.test(html));
 ok('the app bundle is inlined (no module script left)',
-  /__NEWSTART/.test(html) && !/type="module" src="\.\/src\/main\.js"/.test(html));
+  /__NEWSTART/.test(html) && !/<script\s+type="module"/.test(html));
+const expectDev = process.env.NS_DEV_BUILD === '1';
+ok(expectDev ? 'nsmem.js has NS_DEV_BUILD = true (test build)' : 'nsmem.js ships with NS_DEV_BUILD = false (H-3)',
+  expectDev ? /\bvar NS_DEV_BUILD = true;/.test(nsmem) : /\bvar NS_DEV_BUILD = false;/.test(nsmem) && !/NS_DEV_BUILD\s*=\s*true/.test(nsmem));
 
 console.log('\n' + '='.repeat(52));
 console.log(fails ? `${fails} of ${checks} build checks FAILED` : `all ${checks} build checks passed`);

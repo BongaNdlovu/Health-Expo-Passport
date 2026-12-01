@@ -27,12 +27,19 @@ public final class SecureExport {
         return n.isEmpty() ? "export.csv" : n;
     }
 
-    /** Deletes exports older than an hour (and is run on every export) so health data does not pile up. */
+    /** Deletes exports older than an hour (and is run on every export and on app start) so health data does not pile up. */
     static void sweep(File dir) {
         File[] old = dir.listFiles();
         if (old == null) return;
         long now = System.currentTimeMillis();
         for (File f : old) if (now - f.lastModified() > MAX_AGE_MS) f.delete();
+    }
+
+    /** I-4: sweeps stale exports from app-private cache/shared/ (called from MainActivity.onCreate). */
+    public static void sweepAll(Context ctx) {
+        if (ctx == null) return;
+        File dir = new File(ctx.getCacheDir(), "shared");
+        if (dir.isDirectory()) sweep(dir);
     }
 
     static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

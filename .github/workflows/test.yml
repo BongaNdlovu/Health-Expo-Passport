@@ -19,5 +19,6 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:build
+      - run: node tools/build-app.js
       - run: npm run test:hub
       - run: npm run test:db

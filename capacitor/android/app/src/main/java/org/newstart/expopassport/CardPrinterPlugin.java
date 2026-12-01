@@ -1,5 +1,6 @@
 package org.newstart.expopassport;
 
+import android.app.Activity;
 import android.content.Context;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
@@ -32,13 +33,23 @@ public class CardPrinterPlugin extends Plugin {
             return;
         }
         String name = call.getString("name", "Health Expo card");
+        Activity act = getActivity();
+        if (act == null || act.isFinishing() || act.isDestroyed()) {
+            call.reject("Printing is not available right now");
+            return;
+        }
 
-        getActivity().runOnUiThread(() -> {
+        act.runOnUiThread(() -> {
+            Activity uiAct = getActivity();
+            if (uiAct == null || uiAct.isFinishing() || uiAct.isDestroyed()) {
+                call.reject("Printing is not available right now");
+                return;
+            }
             if (printView != null) {
                 call.reject("A card is already being prepared for printing");
                 return;
             }
-            WebView view = new WebView(getContext());
+            WebView view = new WebView(uiAct);
             printView = view;
             /* the call is answered once: by the finished page, or by the timeout if the page never finishes */
             final boolean[] answered = {false};
@@ -48,6 +59,7 @@ public class CardPrinterPlugin extends Plugin {
                 answered[0] = true;
                 if (printView == view) printView = null;
                 view.stopLoading();
+                view.destroy();
                 call.reject("The card did not finish loading. Try printing again.");
             };
             handler.postDelayed(timeout, PRINT_TIMEOUT_MS);
@@ -58,17 +70,29 @@ public class CardPrinterPlugin extends Plugin {
                     answered[0] = true;
                     handler.removeCallbacks(timeout);
                     if (printView == view) printView = null;
-                    PrintManager manager = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
-                    if (manager == null) {
-                        call.reject("This phone has no print service");
+                    Activity curAct = getActivity();
+                    if (curAct == null || curAct.isFinishing() || curAct.isDestroyed()) {
+                        view.destroy();
+                        call.reject("Printing is not available right now");
                         return;
                     }
-                    PrintAttributes a6 = new PrintAttributes.Builder()
-                        .setMediaSize(PrintAttributes.MediaSize.ISO_A6)
-                        .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
-                        .build();
-                    manager.print(name, v.createPrintDocumentAdapter(name), a6);
-                    call.resolve();
+                    try {
+                        PrintManager manager = (PrintManager) curAct.getSystemService(Context.PRINT_SERVICE);
+                        if (manager == null) {
+                            view.destroy();
+                            call.reject("This phone has no print service");
+                            return;
+                        }
+                        PrintAttributes a6 = new PrintAttributes.Builder()
+                            .setMediaSize(PrintAttributes.MediaSize.ISO_A6)
+                            .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                            .build();
+                        manager.print(name, v.createPrintDocumentAdapter(name), a6);
+                        call.resolve();
+                    } catch (Exception e) {
+                        view.destroy();
+                        call.reject("Could not start printing: " + e.getMessage());
+                    }
                 }
             });
             view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);

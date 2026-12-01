@@ -102,7 +102,8 @@ const minifiedShell = shell.replace(/<style([^>]*)>([\s\S]*?)<\/style>/g, (all, 
 /* The cache version fingerprints everything the service worker precaches or serves: the app bundle, the page shell
    (styles and markup), the manifest and the icons. Hashing only the bundle and manifest left a change to colours or
    icons under the old cache name, so installed apps kept serving the old files. */
-const versionHash = crypto.createHash('sha1').update(bundle).update(minifiedShell).update(fs.readFileSync(path.join(root, 'manifest.webmanifest')));
+const swSrc = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
+const versionHash = crypto.createHash('sha1').update(bundle).update(minifiedShell).update(fs.readFileSync(path.join(root, 'manifest.webmanifest'))).update(swSrc);
 for (const f of fs.readdirSync(path.join(root, 'icons')).sort()) versionHash.update(f).update(fs.readFileSync(path.join(root, 'icons', f)));
 /* v1.6.2: the page also loads these same-origin files, so they are part of the build's identity */
 const STATIC_DIRS = ['tutorial', 'vendor'];
@@ -144,7 +145,7 @@ fs.rmSync(dist, { recursive: true, force: true });
 fs.mkdirSync(path.join(dist, 'icons'), { recursive: true });
 fs.writeFileSync(path.join(dist, 'index.html'), built);
 fs.copyFileSync(path.join(root, 'manifest.webmanifest'), path.join(dist, 'manifest.webmanifest'));
-fs.writeFileSync(path.join(dist, 'sw.js'), fs.readFileSync(path.join(root, 'sw.js'), 'utf8').replace('__VERSION__', version));
+fs.writeFileSync(path.join(dist, 'sw.js'), swSrc.replace('__VERSION__', version));
 for (const f of fs.readdirSync(path.join(root, 'icons'))) fs.copyFileSync(path.join(root, 'icons', f), path.join(dist, 'icons', f));
 fs.writeFileSync(path.join(dist, 'nsmem.js'), nsmemOut);
 for (const f of staticFiles) { fs.mkdirSync(path.dirname(path.join(dist, f)), { recursive: true }); fs.copyFileSync(path.join(root, f), path.join(dist, f)); }
@@ -218,7 +219,8 @@ fs.writeFileSync(path.join(dist, '_headers'), [
   '/vendor/supabase.min.js', '  Cache-Control: public, max-age=86400',
   '/vendor/fonts/*', '  Cache-Control: public, max-age=2592000',
   '/version.json', '  Cache-Control: no-store', '  Access-Control-Allow-Origin: *',
-  '/newstart.apk', '  Content-Type: application/vnd.android.package-archive', '  Content-Disposition: attachment; filename="NEWSTART.apk"', ''].join('\n'));
+  ...(hasApk ? ['/newstart.apk', '  Content-Type: application/vnd.android.package-archive', '  Content-Disposition: attachment; filename="NEWSTART.apk"'] : []),
+  ''].join('\n'));
 
 /* RFC 9116 security.txt: a researcher who finds something has somewhere to take it instead of going public.
    Monitored by End of Time Academy (project owner). */

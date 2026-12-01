@@ -12,5 +12,7 @@ public class MainActivity extends BridgeActivity {
         /* v1.6.2 (F-02/F-06): hands the web layer its Android Keystore-wrapped key for encrypting saved data (see SecureKeyPlugin) */
         registerPlugin(SecureKeyPlugin.class);
         super.onCreate(savedInstanceState);
+        /* I-4: sweep stale (>1h) health exports left in cache/shared/ from prior sessions */
+        SecureExport.sweepAll(this);
     }
 }

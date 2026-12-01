@@ -24,7 +24,7 @@
  *   id: string,                       // VOL-1001
  *   name: string, phone: string, email: string,
  *   status: 'prospect'|'registered'|'checkedin',
- *   pledgeExpos: number, skills: string[], pref: string, pref2: string,
+ *   pledgeExpos: number, skills: string[], pref: string[], pref2: string,
  *   booth: string, availability: string[], shirt: string, emergency: string,
  *   since: string, notes: string,
  *   history: { expo: string, date: string, hours: number, role?: string }[],
