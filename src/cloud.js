@@ -107,8 +107,12 @@ export function isSeedRow(kind,o){
 }
 /* a row is "pending" when it differs from what the server last confirmed (or was never uploaded) */
 export function isDirty(kind,o){
- const k=KINDS[kind],sy=cloud.synced[kind],s=sigOf(k.toRow(o));
- if(cloud.rejected[o.id]===s)return false;
+ const k=KINDS[kind],sy=cloud.synced[kind],s=sigOf(k.toRow(o)),rej=cloud.rejected[o.id];
+ if(rej===s)return false;
+ if(typeof rej==='string'&&s===sy[o.id]){   /* B-21: reverted back to the server's value, so the old refusal is over */
+  delete cloud.rejected[o.id];
+  if(cloud.rejectedNote&&cloud.rejectedNote.id===o.id)cloud.rejectedNote=null;
+ }
  return sy[o.id]===undefined?!isSeedRow(kind,o):s!==sy[o.id];
 }
 export function cloudDirtyList(kind){return KINDS[kind].list.filter(o=>isDirty(kind,o));}
@@ -277,8 +281,12 @@ export const pwField=(id,label,auto,ph)=>`<label class="block"><span class="micr
    <button type="button" data-action="toggle-pass" class="text-[11px] font-extrabold text-brand-700" style="position:absolute;right:.5rem;top:50%;transform:translateY(-50%);min-height:40px;min-width:44px;padding:0 .5rem">Show</button></span></label>`;
 /* where the e-mailed links (confirm / reset) send people back to: this page, if it has a web address */
 export const authRedirect=()=>IS_APP?APP_SITE:/^https?:$/.test(location.protocol)?location.origin+location.pathname:undefined;
+let _gateNav=0;
+export const gateNav=()=>_gateNav;
+export const bumpGateNav=()=>++_gateNav;
 export function gateView(v){
  const e=$('#gateEmail');if(e&&e.value)cloud.viewEmail=e.value.trim();
+ bumpGateNav();
  cloud.view=v;cloud.formErr='';cloud.gateKey='';cloud.gateHide=false;renderGate();
 }
 function gateFail(m){cloud.formErr=m;cloud.gateKey='';renderCloudBody();renderGate();}
@@ -308,7 +316,11 @@ export function renderGate(){
  const app=document.getElementById('app');if(app){if(st==='hidden')app.removeAttribute('inert');else app.setAttribute('inert','');}
  /* the practice sandbox is for a signed-out desk: a signed-in account must not drop into demo data through it */
  const sandbox=$('#gateSandbox');if(sandbox)sandbox.style.display=(cloud.mode||cloud.user)?'none':'';
- if(st==='hidden'){cloud.gateKey='';return;}
+ if(st==='hidden'){
+  cloud.gateKey='';
+  if(body.innerHTML){const ge=$('#gateEmail'),gn=$('#gateName');if(ge)ge.value='';if(gn)gn.value='';body.innerHTML='';}   /* A-19: clear hidden inputs so the next sign-out never pre-fills the prior email */
+  return;
+ }
  /* an account screen (member, waiting, choose a church) and the first load or its error are signed in: the hero
     drops "Sign in with your staff credentials" and the booth steps, says who is in and offers Sign out at the top */
  const acctUp=!!cloud.user&&(ACCT_GATES.includes(st)||st==='loading'||st==='error');
@@ -317,10 +329,10 @@ export function renderGate(){
  if(heroWho&&acctUp){const m=cloud.acct&&cloud.acct.membership;heroWho.textContent='Signed in · '+(GATE_WHO[st]||(m?roleLabel(m):''));}
  /* Back is offered only when there is an app to go back to: the practice sandbox, a saved copy, or a gate the
     app opened over itself. A fresh signed-out device has nothing behind it, so the control stays hidden (Q3).
-    A first sign-in's loading screen is excluded: the data has not arrived yet. New-password and the account-status
-    gates keep it hidden too — those must be resolved before the app opens. The session is never ended by Back. */
- const showBack=st!=='newpass'&&st!=='loading'&&!ACCT_GATES.includes(st)
-  &&!!(cloud.gateForce||cloud.ready||cloud.demo||cloud.user);
+    A first sign-in's loading or error screen is excluded: the data has not arrived yet (A-14). New-password and the
+    account-status gates keep it hidden too — those must be resolved before the app opens. The session is never ended by Back. */
+ const showBack=st!=='newpass'&&st!=='loading'&&st!=='error'&&!ACCT_GATES.includes(st)
+  &&!!(cloud.gateForce||cloud.ready||cloud.demo);
  const who=cloud.user&&cloud.user.email
   ?`<p class="mb-1 text-[11px] font-bold text-[#5c747a]">Signed in as <b class="text-[#123033]">${esc(cloud.user.email)}</b></p>`:'';
  const back=showBack?`<button type="button" class="tap-link mb-2" data-action="gateBack">← Back to the app</button>`:'';
@@ -431,7 +443,9 @@ export function togglePass(btn){
 }
 export function gateDemo(){
  nsAuthTimer(false);                   /* practice mode keeps no session refresh timer (account.js) */
- cloud.demo=true;seedDemoQueue();renderGate();render();
+ bumpGateNav();
+ cloud.demo=true;cloud.gateForce=false;cloud.gateHide=false;cloud.view='login';cloud.viewEmail='';cloud.formErr='';cloud.gateKey='';   /* A-22, A-19 */
+ seedDemoQueue();renderGate();render();
  toast('Practice mode: demo visitors, nothing is sent to the shared database');
  if(window.NSTour)window.NSTour.offer('demo');          /* first time only: offer the guided tour */
 }
@@ -448,9 +462,11 @@ export async function cloudSignUp(e){
  const bad=passwordProblem(pw);
  if(bad){gateFail(bad);return;}
  if(pw!==pw2){gateFail('The two passwords do not match.');return;}
+ const gen=cloud.gen,nav=gateNav(),view=cloud.view;
  gateBusy('gate','Creating account…');
  let res;
  try{res=await cloud.client.auth.signUp({email:em,password:pw,options:{data:{full_name:name},emailRedirectTo:authRedirect()}});}catch(err){res={error:err};}
+ if(gen!==cloud.gen||nav!==gateNav()||cloud.view!==view||cloud.user)return;   /* A-21: navigated away while request was in flight */
  if(res.error){
   const m=String(res.error.message||''),c=res.error.code||'';
   /* an address that already has an account is answered exactly like a fresh one — the check-your-email screen
@@ -474,9 +490,11 @@ export async function cloudResend(){
  const em=cloud.viewEmail;
  if(!cloud.client||!em)return;
  if(Date.now()<(cloud.resendAt||0)){const s=Math.ceil((cloud.resendAt-Date.now())/1000);gateFail(`Please wait ${s} second${s===1?'':'s'} before asking again.`);return;}
+ const gen=cloud.gen,nav=gateNav(),view=cloud.view;
  cloud.resendAt=Date.now()+60000;      /* the countdown starts with the request, so a hanging request still holds the button (A18) */
  let res;
  try{res=await cloud.client.auth.resend({type:'signup',email:em,options:{emailRedirectTo:authRedirect()}});}catch(err){res={error:err};}
+ if(gen!==cloud.gen||nav!==gateNav()||cloud.view!==view||cloud.user)return;
  if(res.error){cloud.resendAt=0;gateFail(isNet(res.error.message)?'No connection — try again when you are online.':/rate limit/i.test(res.error.message||'')?'Too many emails were sent just now. Wait a few minutes.':(res.error.message||'Could not resend.'));return;}
  cloud.formErr='';cloud.gateKey='';renderGate();toast('Confirmation email sent again');
 }
@@ -487,9 +505,11 @@ export async function cloudForgot(e){
  cloud.viewEmail=em;
  if(!em){gateFail('Enter the email address for your account.');return;}
  if(!validEmail(em)){gateFail('That email address does not look right.');return;}
+ const gen=cloud.gen,nav=gateNav(),view=cloud.view;
  gateBusy('gate','Sending…');
  let res;
  try{res=await cloud.client.auth.resetPasswordForEmail(em,{redirectTo:authRedirect()});}catch(err){res={error:err};}
+ if(gen!==cloud.gen||nav!==gateNav()||cloud.view!==view||cloud.user)return;   /* A-21 */
  if(res.error&&(isNet(res.error.message)||res.error.status===429||/rate limit/i.test(res.error.message||''))){
   gateFail(isNet(res.error.message)?'No connection — try again when you are online.':'Too many emails were sent just now. Wait a few minutes and try again.');return;
  }

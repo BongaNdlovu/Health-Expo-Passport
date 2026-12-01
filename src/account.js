@@ -3,14 +3,14 @@ import { KINDS, acctHealthHTML, isNet, renderGate } from './cloud.js';
 import { $ } from './helpers.js';
 import { roleTag } from './ui.js';
 import { cloud, persist, persistNow, seedDemo } from './state.js';
-import { CLOUD_UI, SB_KEY, SB_LIB, SB_URL, SYNC_KEY, closeCloud, resetLedgerSig, cloudDirtyList, cloudPending, gateBusy, gateView, healthFromError, healthLive, healthReset, healthUpload, installBlock, isDirty, isMissingErr, isOfflineErr, isSeedRow, noteHealth, passwordCheck, pwField, renderCloudBody, rowToAtt, savePassword, saveSynced, saveSyncedSoon, setCloud, sigOf, syncChrome, syncStatusText, syncTilesHTML, syncedLabel, timedFetch, isTimeoutErr, validEmail } from './cloud.js';
+import { CLOUD_UI, SB_KEY, SB_LIB, SB_URL, SYNC_KEY, bumpGateNav, closeCloud, resetLedgerSig, cloudDirtyList, cloudPending, gateBusy, gateNav, gateView, healthFromError, healthLive, healthReset, healthUpload, installBlock, isDirty, isMissingErr, isOfflineErr, isSeedRow, noteHealth, passwordCheck, pwField, renderCloudBody, rowToAtt, savePassword, saveSynced, saveSyncedSoon, setCloud, sigOf, syncChrome, syncStatusText, syncTilesHTML, syncedLabel, timedFetch, isTimeoutErr, validEmail } from './cloud.js';
 import { CHURCH_PLANS_KEY, FOLLOWUP_MAX, churchPlansBox, clearInvite, followupsFor, inviteBox, inviteOwner, myFollowupsHTML, pendingInvite, setInviteOwner } from './churchPlans.js';
 import { GRACE_DAYS, clearReadings, followedUp, hasVisitDetails, noteServerTime, readingsGone, retentionDue } from './retention.js';
-import { render, toast } from './shell.js';
+import { render, toast, toastUndo } from './shell.js';
 import { confirmAsk, ok } from './feedback.js';
 import { BOOTHS, EXPO_TOTAL, EXPO_UPCOMING, PROTOCOLS, STATUS_UI, attendees, boothLabel, state, volunteers } from './data.js';
 import { qSafe, queueLeaveFor, queuePause, queueReset, queueSync } from './queue.js';
-import { bmi, cat, chipClass, esc, fmt1, initials, redFlag } from './helpers.js';
+import { bmi, cat, chipClass, esc, firstName, fmt1, initials, redFlag } from './helpers.js';
 import { planNeeds, downloadCSV } from './results.js';
 import { MY_PLEDGE_ACTS, canBlockMember, closePlaceSheet, emptyDraft, hideModal, isAdminAcct, mayPlace, pledgeFormParts, rerenderPlace, setVolTab, showModal } from './volunteer.js';
 import { loadScript } from './libs.js';
@@ -24,6 +24,7 @@ import { loadScript } from './libs.js';
    tab with every church. The database checks every one of these actions; the screens only call its functions.
    A database without the CHURCHES part has no my_account function: the app then works exactly as it did before. */
 const CHURCH_KEY='newstart.church.v1';               /* which church the data saved on this device belongs to */
+const CHURCH_NAME_KEY='newstart.churchName.v1';      /* church id+name paired with CHURCH_KEY so quarantine labels never drift (A-15) */
 const QUAR_KEY='newstart.quarantine.v1';             /* unsent rows kept when the device left a church (D1) */
 export const ACCT_GATES=['church','churchwait','suspended','pending','member'];
 const ROLE_L={member:'Member',staff:'Staff',admin:'Admin'};
@@ -77,22 +78,24 @@ export async function loadAccount(){
  const gen=cloud.gen,sentAt=Date.now(),r=await cloud.client.rpc('my_account');
  if(gen!==cloud.gen)return false;   /* the account changed while asking: write nothing of the old one (M9) */
  if(r.data&&typeof r.data==='object')noteServerTime(r.data.server_now,sentAt,Date.now());
- /* no answer because the network dropped is not "no churches in this database": forget nothing (the church id is
-    what uploads are keyed by) and let the pass fail as offline; it retries by itself (B-1) */
- const noAnswer=!!r.error&&isOfflineErr(r.error.message);
- if(noAnswer)throw r.error;
+ /* no answer because the network dropped or the server hit a transient error (5xx/429/timeout) is NOT "no churches in
+    this database": forget nothing (the church id is what uploads are keyed by) and let the pass fail/retry (B-1, A-16) */
+ if(r.error&&!isMissingErr(r.error))throw r.error;
  if(r.error||!r.data||typeof r.data!=='object'){         /* no churches in this database yet: the old staff check decides */
   cloud.acct=null;cloud.churchId='';
-   if(!r.error||!isOfflineErr(r.error.message))noteHealth('account','warn','Church accounts are not switched on for this database yet, so the old staff list decides who gets in. Ask the app’s support to update the database.',r.error?String(r.error.message||''):'my_account gave no account');
-   notifWatch();
-   const chk=await cloud.client.rpc('is_staff');
+  noteHealth('account','warn','Church accounts are not switched on for this database yet, so the old staff list decides who gets in. Ask the app’s support to update the database.',r.error?String(r.error.message||''):'my_account gave no account');
+  notifWatch();
+  const chk=await cloud.client.rpc('is_staff');
   if(gen!==cloud.gen)return false;
   if(chk.error)throw chk.error;
   return chk.data===true;
  }
  /* a background sync (every minute, and on focus) lands here too: a member half-way through their pledge form keeps
     the form and their draft, and the pledge refreshes quietly instead of blanking to Loading… */
- const sameChurch=!!(cloud.acct&&cloud.acct.church&&r.data.church&&cloud.acct.church.id===r.data.church.id);
+ const prevCid=cloud.acct&&cloud.acct.church&&cloud.acct.church.id||'';
+ const nextCid=r.data.church&&r.data.church.id||'';
+ const sameChurch=!!(prevCid&&nextCid&&prevCid===nextCid);
+ if(!sameChurch)clearExpos();   /* D-11: leaving or switching churches clears the prior church's expos and Home headline */
  const keepDraft=sameChurch&&(cloud.pledgeEdit||(!!state.mf&&cloud.pledge===null));
  cloud.acct=r.data;cloud.acctV++;cloud.health=undefined;cloud.myTeam=undefined;          /* Check again also reloads the member's results, pledge and team */
  if(keepDraft)loadPledge(true);else{cloud.pledge=undefined;cloud.pledgeEdit=false;state.mf=null;}
@@ -188,12 +191,20 @@ function quarantineRestore(id){
  if(n){afterMerge();persistNow();toast(`${n} unsent ${n===1?'record':'records'} from before are back — they will upload now`);}
 }
 export function dropChurchData(){
- let had='';try{had=localStorage.getItem(CHURCH_KEY)||'';}catch(e){}
- quarantineKeep(had||cloud.churchId||'',cloud.acct&&cloud.acct.church&&cloud.acct.church.name||'');
+ let had='',hadName='';
+ try{
+  had=localStorage.getItem(CHURCH_KEY)||'';
+  const sn=JSON.parse(localStorage.getItem(CHURCH_NAME_KEY)||'null');
+  if(sn&&sn.id===(had||cloud.churchId||''))hadName=sn.name||'';
+ }catch(e){}
+ const target=had||cloud.churchId||'';
+ /* A-15: only fall back to cloud.acct.church.name when cloud.acct actually belongs to the church being dropped */
+ const name=hadName||(cloud.acct&&cloud.acct.church&&cloud.acct.church.id===target?cloud.acct.church.name:'')||'';
+ quarantineKeep(target,name);
  attendees.length=0;volunteers.length=0;
- cloud.synced={att:{},vol:{}};cloud.rejected={};freshCursor();cloud.lastFull=0;
+ cloud.synced={att:{},vol:{}};cloud.rejected={};_sentAtt.clear();freshCursor();cloud.lastFull=0;
  queueReset();
- try{localStorage.removeItem(SYNC_KEY);localStorage.removeItem(CHURCH_KEY);}catch(e){}
+ try{localStorage.removeItem(SYNC_KEY);localStorage.removeItem(CHURCH_KEY);localStorage.removeItem(CHURCH_NAME_KEY);}catch(e){}
  resetLedgerSig();afterMerge();persistNow();
 }
 /* Staff of a church: the saved copy must be that church's. One saved for another church is cleared first, never
@@ -202,19 +213,27 @@ export function adoptChurch(id){
  let had='';try{had=localStorage.getItem(CHURCH_KEY)||'';}catch(e){}
  if(had&&had!==id){dropChurchData();toast('Signed in to another church — loading its data');}
  quarantineRestore(id);
- try{localStorage.setItem(CHURCH_KEY,id);}catch(e){}
+ try{
+  localStorage.setItem(CHURCH_KEY,id);
+  const cn=cloud.acct&&cloud.acct.church&&cloud.acct.church.id===id?cloud.acct.church.name:'';
+  if(cn)localStorage.setItem(CHURCH_NAME_KEY,JSON.stringify({id,name:cn}));
+ }catch(e){}
 }
 /* one database call from the account screens; a refusal is shown in the database's own words */
 export async function acctRpc(fn,args,done){
  if(!cloud.client)return null;
+ const gen=cloud.gen;   /* A-12: a slow response from a previous session must not toast or land on the next user */
  let r;
  try{r=await cloud.client.rpc(fn,args||{});}catch(e){r={error:e};}
+ if(gen!==cloud.gen)return null;
  if(r.error){healthFromError('account',r.error,fn);toast(isTimeoutErr(r.error.message)?'The server is taking too long — try again in a moment.':isNet(r.error.message)?'No connection — try again when you are online.':(r.error.message||'That did not work.'));return null;}
  if(done)toast(done);
  return r;
 }
 async function acctReload(){
+ const gen=cloud.gen;   /* A-12 */
  const r=await acctRpc('my_account');
+ if(gen!==cloud.gen)return;
  if(r&&r.data&&typeof r.data==='object'){cloud.acct=r.data;cloud.acctV++;}
  renderGate();renderAcct();profileChanged();
 }
@@ -331,9 +350,9 @@ function dirHTML(){
 let _dirT=null,_dirN=0;
 export function churchSearchSoon(q){clearTimeout(_dirT);_dirT=setTimeout(()=>churchSearch(q),250);}
 export async function churchSearch(q){
- const ask=++_dirN;   /* (A20b) an older, slower search may not overtake a newer one: a stale answer is dropped silently */
+ const ask=++_dirN,gen=cloud.gen;   /* (A20b, D-13) an older search or prior session's answer is dropped silently */
  const r=await acctRpc('church_directory',{p_search:q||''});
- if(ask!==_dirN)return;                  /* a newer search was started after this one — the newest answer stays */
+ if(ask!==_dirN||gen!==cloud.gen)return;
  cloud.dir=r&&Array.isArray(r.data)?r.data:[];
  const el=$('#churchDir');if(el)el.innerHTML=dirHTML();
 }
@@ -369,13 +388,13 @@ export async function registerChurch(e){
  cloud.regChurch=false;cloud.regPost='';await cloudSync(true);
 }
 export async function leaveChurch(){
- const c=cloud.acct&&cloud.acct.church;if(!c)return;
+ const gen=cloud.gen,c=cloud.acct&&cloud.acct.church;if(!c)return;
  const yes=await confirmAsk({title:`Leave ${c.name}?`,
   body:`Your details there are deleted${cloud.mode?' and this device clears that church’s data':''}. You can join another church afterwards.`,
   label:'Leave',danger:true});
- if(!yes)return;
- if(!await acctRpc('leave_church',{},'You have left '+c.name))return;
- closeAcct();cloud.health=undefined;cloud.dir=null;
+ if(!yes||gen!==cloud.gen)return;   /* D-17 */
+ if(!await acctRpc('leave_church',{},'You have left '+c.name)||gen!==cloud.gen)return;
+ closeAcct();clearExpos();cloud.health=undefined;cloud.dir=null;   /* D-11 */
  await cloudSync(true);
 }
 
@@ -401,12 +420,12 @@ export async function saveMyDetails(e){
  if(r)await acctReload();
 }
 async function loadHealth(){
- const uid=cloud.user&&cloud.user.id;   /* a slow personal answer must not land on the next account (E2) */
+ const uid=cloud.user&&cloud.user.id,gen=cloud.gen;   /* a slow personal answer must not land on the next account (E2) */
  if(cloud.healthBusy===uid)return;              /* busy holds whose load it is: the next account's own load is never blocked (M8) */
  cloud.healthBusy=uid;
  const r=await acctRpc('my_health');
  if(cloud.healthBusy===uid)cloud.healthBusy=false;
- if((cloud.user&&cloud.user.id)!==uid){renderAcct();return;}   /* dropped: redraw so the card asks for the new account's own answer */
+ if(gen!==cloud.gen||(cloud.user&&cloud.user.id)!==uid){renderAcct();return;}   /* dropped: redraw so the card asks for the new account's own answer */
  cloud.healthErr=r===null;
  cloud.health=r&&r.data&&typeof r.data==='object'?r.data:null;
  cloud.acctV++;renderGate();renderAcct();profileChanged();
@@ -490,13 +509,19 @@ export function pledgeHTML(){
   </div>
   ${p.status==='checkedin'?acctNote('You are checked in for this expo. It can’t be changed here.'):acctNote('Your pledge details (name and contacts) stay on your church’s roster until you unpledge.')}`);
 }
+let _pledgeSeq=0;
 async function loadPledge(force){
- const uid=cloud.user&&cloud.user.id;   /* a slow personal answer must not land on the next account (E2) */
+ const uid=cloud.user&&cloud.user.id,gen=cloud.gen;   /* a slow personal answer must not land on the next account (E2) */
  if(cloud.pledgeBusy===uid&&!force)return;   /* busy holds whose load it is (M8) */
+ const seq=++_pledgeSeq;                     /* D-23: an older concurrent fetch may not overwrite a newer post-mutation fetch */
  cloud.pledgeBusy=uid;
  let r;try{r=await cloud.client.rpc('my_pledge');}catch(e){r={error:e};}   /* direct call: a network drop must read as retry, not "not switched on" (A20a) */
- if(cloud.pledgeBusy===uid)cloud.pledgeBusy=false;
- if((cloud.user&&cloud.user.id)!==uid){renderAcct();return;}
+ if(seq!==_pledgeSeq||gen!==cloud.gen||(cloud.user&&cloud.user.id)!==uid){
+  if(seq===_pledgeSeq&&cloud.pledgeBusy===uid)cloud.pledgeBusy=false;
+  if(gen!==cloud.gen||(cloud.user&&cloud.user.id)!==uid)renderAcct();
+  return;
+ }
+ cloud.pledgeBusy=false;
  if(r&&r.error){cloud.pledge=null;cloud.pledgeErr=isMissingErr(r.error);cloud.pledgeNetErr=isMissingErr(r.error)?false:isOfflineErr(String(r.error.message||''))||isTimeoutErr(String(r.error.message||''))?'net':'other';}   /* the retry's words follow the cause */
  else{cloud.pledge=r&&r.data&&typeof r.data==='object'?r.data:null;cloud.pledgeErr=false;cloud.pledgeNetErr=false;}
  cloud.acctV++;renderGate();     /* the member screen keys its redraw on acctV: without this it stays on Loading… */
@@ -559,14 +584,17 @@ export async function myPledgeSave(e){
  await acctReload();                      /* my_account now carries the volunteer_id */
 }
 export async function withdrawMyPledge(){
+ const gen=cloud.gen;
  const yes=await confirmAsk({title:'Unpledge from the expo?',
   body:'Your name comes off the team list, and your pledge is removed. You can pledge again at any time.',
   label:'Unpledge',danger:true});
- if(!yes)return;
- if(await acctRpc('withdraw_my_pledge')){
+ if(!yes||gen!==cloud.gen)return;   /* D-17 */
+ if(await acctRpc('withdraw_my_pledge')&&gen===cloud.gen){
   cloud.pledgeEdit=false;state.mf=null;
   await loadPledge(true);
+  if(gen!==cloud.gen)return;
   await acctReload();
+  if(gen!==cloud.gen)return;
   render();
   ok('Your pledge is withdrawn');
  }
@@ -591,14 +619,17 @@ export function pledgeSectionHTML(){
  return pledgeNowHTML()+pledgeHTML()+expoMemberHTML()+myTeamHTML();
 }
 export async function deregisterMyPledge(){
+ const gen=cloud.gen;
  const yes=await confirmAsk({title:'Deregister from the expo?',
   body:'You come off the expo plan and your station is released. Your pledge stays on the team list, so you can register again later. If you lead a station, you hand that back too.',
   label:'Deregister',danger:true});
- if(!yes)return;
- if(await acctRpc('deregister_my_pledge')){
+ if(!yes||gen!==cloud.gen)return;   /* D-17 */
+ if(await acctRpc('deregister_my_pledge')&&gen===cloud.gen){
   cloud.pledgeEdit=false;
   await loadPledge(true);
+  if(gen!==cloud.gen)return;
   await acctReload();
+  if(gen!==cloud.gen)return;
   render();
   ok('Deregistered — your pledge still stands');
  }
@@ -634,27 +665,48 @@ export function myTeamHTML(){
   +(wait.length?`<div class="microlabel mt-3">Waiting for a place · ${wait.length}</div>${wait.map(row).join('')}`:'')
   +acctNote('You can add people who asked for your station, take your own people off it and set their shifts.'));
 }
+let _myTeamAgain=false;
 async function loadMyTeam(){
- const uid=cloud.user&&cloud.user.id;   /* a slow personal answer must not land on the next account (E2) */
- if(cloud.myTeamBusy===uid)return;              /* busy holds whose load it is: the next account's own load is never blocked (M8) */
+ const uid=cloud.user&&cloud.user.id,gen=cloud.gen;   /* a slow personal answer must not land on the next account (E2) */
+ if(cloud.myTeamBusy===uid){_myTeamAgain=true;return;}   /* D-23: remember a post-mutation refresh instead of dropping it */
  cloud.myTeamBusy=uid;
  const r=await acctRpc('my_team');
  if(cloud.myTeamBusy===uid)cloud.myTeamBusy=false;
- if((cloud.user&&cloud.user.id)!==uid){renderAcct();return;}   /* dropped: redraw so the card asks for the new account's own answer */
+ if(gen!==cloud.gen||(cloud.user&&cloud.user.id)!==uid){_myTeamAgain=false;renderAcct();return;}   /* dropped: redraw so the card asks for the new account's own answer */
+ if(_myTeamAgain){_myTeamAgain=false;return loadMyTeam();}
  cloud.myTeamErr=!(r&&Array.isArray(r.data));
  cloud.myTeam=r&&Array.isArray(r.data)?r.data:[];
  cloud.acctV++;renderGate();
  renderAcct();render();
 }
 export async function teamAdd(id){
- const b=cloud.pledge&&cloud.pledge.booth;if(!b)return;
- if(await acctRpc('place_volunteer',{p_vol:id,p_booth:b},'Added to your team ✓'))cloud.myTeam=undefined,await loadMyTeam();
+ const gen=cloud.gen,b=cloud.pledge&&cloud.pledge.booth;if(!b)return;
+ if(await acctRpc('place_volunteer',{p_vol:id,p_booth:b},'Added to your team ✓')&&gen===cloud.gen){cloud.myTeam=undefined;await loadMyTeam();}
 }
 export async function teamRelease(id){
- if(await acctRpc('release_volunteer',{p_vol:id},'Taken off the station'))cloud.myTeam=undefined,await loadMyTeam();
+ const gen=cloud.gen;
+ const v=(cloud.myTeam||[]).find(x=>x.id===id);
+ const from=(v&&v.booth)||(cloud.pledge&&cloud.pledge.booth)||'';
+ /* D-19: taking a checked-in volunteer off their station clears check-in and registration — ask first like placeRelease */
+ if(v&&v.status==='checkedin'){
+  const yes=await confirmAsk({title:`Take ${firstName(v.name)} off ${boothLabel(from)}?`,
+   body:'They are already checked in for this expo. Taking them off their station clears their check-in and registration; their pledge stays on the team list.',
+   label:'Take off station',danger:true});
+  if(!yes||gen!==cloud.gen)return;
+ }
+ if(!await acctRpc('release_volunteer',{p_vol:id})||gen!==cloud.gen)return;
+ cloud.myTeam=undefined;await loadMyTeam();
+ if(gen!==cloud.gen)return;
+ const who=v?firstName(v.name):'Volunteer';
+ if(from)toastUndo(`${who} taken off ${boothLabel(from)}`,async()=>{
+  if(gen!==cloud.gen)return;
+  if(await acctRpc('place_volunteer',{p_vol:id,p_booth:from},'Added back to your team ✓')&&gen===cloud.gen){cloud.myTeam=undefined;await loadMyTeam();}
+ });
+ else toast('Taken off the station');
 }
 export async function teamShift(id,shift){
- if(await acctRpc('set_shift',{p_vol:id,p_shift:shift||''},'Shift saved ✓'))cloud.myTeam=undefined,await loadMyTeam();
+ const gen=cloud.gen;
+ if(await acctRpc('set_shift',{p_vol:id,p_shift:shift||''},'Shift saved ✓')&&gen===cloud.gen){cloud.myTeam=undefined;await loadMyTeam();}
 }
 
 /* ---------- notifications (VOLUNTEER HUB: NOTIFICATIONS) ----------
@@ -673,9 +725,11 @@ export function notifRefresh(){
 }
 export async function notifCount(){
  if(!cloud.client||!cloud.user){cloud.notifN=0;notifRefresh();return;}
+ const gen=cloud.gen;   /* D-13 */
  /* PostgREST has no `eq.null`: the NULL test is `is.null`. (`eq('read_at',null)` sends read_at=eq.null, which
     the database rejects as an invalid timestamp, so the count never loaded.) */
  const r=await cloud.client.from('notifications').select('id,read_at',{count:'exact',head:true}).eq('user_id',cloud.user.id).is('read_at',null);
+ if(gen!==cloud.gen||!cloud.user)return;
  if(r.error){notifRefresh();return;}       /* offline: keep the last known count, but still show the bell */
  cloud.notifN=typeof r.count==='number'?r.count:(Array.isArray(r.data)?r.data.length:0);
  notifRefresh();
@@ -686,13 +740,18 @@ export function notifCountSoon(){clearTimeout(cloud.notifT);cloud.notifT=setTime
 export function notifWatch(){
  if(!cloud.client||!cloud.user||cloud.channel||cloud.notifChannel)return;
  const ch=cloud.client.channel('newstart-notifs');
- ch.on('postgres_changes',{event:'INSERT',schema:'public',table:'notifications',filter:'user_id=eq.'+cloud.user.id},p=>onNotifRow(p.new));
- ch.subscribe();cloud.notifChannel=ch;
+ cloud.notifChannel=ch;
+ ch.on('postgres_changes',{event:'INSERT',schema:'public',table:'notifications',filter:'user_id=eq.'+cloud.user.id},p=>{if(cloud.notifChannel!==ch)return;onNotifRow(p.new);});
+ ch.subscribe();
 }
+let _notifSeq=0;
 export function notifStop(){
+ ++_notifSeq;
  cloud.notifLive=false;cloud.notifWatched='';
- if(cloud.notifChannel&&cloud.client){try{cloud.client.removeChannel(cloud.notifChannel);}catch(e){}}
- cloud.notifChannel=null;cloud.notifN=0;cloud.notifs=undefined;cloud.notifsOffline=false;
+ const ch=cloud.notifChannel;cloud.notifChannel=null;
+ if(ch&&cloud.client){try{cloud.client.removeChannel(ch);}catch(e){}}
+ cloud.notifN=0;cloud.notifs=undefined;cloud.notifsOffline=false;
+ const nb=$('#notifBody');if(nb)nb.innerHTML='';   /* D-14: clear the previous user's rendered notifications */
  if(cloud.notifOpen)notifClose();
  notifRefresh();
 }
@@ -706,11 +765,11 @@ export function openNotifs(){
 }
 async function loadNotifs(){
  if(!cloud.client||!cloud.user)return;
- const gen=cloud.gen;
+ const gen=cloud.gen,seq=++_notifSeq;   /* D-20: an older slower fetch must not overwrite a newer live notification fetch */
  /* newest first: an ascending order + range(0,49) would fetch the OLDEST fifty and "mark all read" could then
     never clear the newest unread ones */
  const r=await cloud.client.from('notifications').select('id,kind,title,body,created_at,read_at').eq('user_id',cloud.user.id).order('created_at',{ascending:false}).range(0,49);
- if(gen!==cloud.gen)return;
+ if(gen!==cloud.gen||seq!==_notifSeq)return;
  if(r.error){cloud.notifs=null;cloud.notifsOffline=isOfflineErr(r.error.message);renderNotifs();return;}
  const rows=r.data||[];
  cloud.notifs=rows;renderNotifs();
@@ -719,7 +778,7 @@ const KIND_L={membership:'Account',join:'Join request',placement:'Placement',lea
 export function renderNotifs(){
  const el=$('#notifBody');if(!el)return;
  if(!cloud.user){el.innerHTML=acctNote('Sign in to see notifications.');return;}
- if(cloud.notifs===undefined){loadNotifs();return;}
+ if(cloud.notifs===undefined){el.innerHTML=`<div class="display text-base font-extrabold">Notifications</div>${acctSkel(2)}`;loadNotifs();return;}   /* D-14 */
  if(cloud.notifs===null){el.innerHTML=`<div class="display text-base font-extrabold">Notifications</div>${acctNote(cloud.notifsOffline?'Connect to see new notifications. Your unread count stays on the bell.':'The notifications could not be loaded. If this keeps happening, check the connection and the database setup.')}`;return;}
  const L=cloud.notifs||[];
  const unread=L.filter(x=>!x.read_at).length,maxId=L.length?Math.max(...L.map(x=>Number(x.id)||0)):0;
@@ -921,13 +980,18 @@ function profPasswordBox(){
 export async function profPassword(e){
  e.preventDefault();
  if(!cloud.client)return;
- const pw=$('#pwNew').value,pw2=$('#pwNew2').value,bad=passwordCheck(pw,pw2);
+ const e1=$('#pwNew'),e2=$('#pwNew2');
+ if(!e1||!e2)return;
+ const pw=e1.value,pw2=e2.value,bad=passwordCheck(pw,pw2);
  if(bad){profMsg('pwErr',bad);return;}
+ const gen=cloud.gen;
  gateBusy('pw','Saving…');
  const msg=await savePassword(pw);
+ if(gen!==cloud.gen)return;   /* D-22 */
  profIdle('pwGo');
  if(msg){profMsg('pwErr',msg);return;}
- $('#pwNew').value='';$('#pwNew2').value='';
+ const n1=$('#pwNew'),n2=$('#pwNew2');
+ if(n1)n1.value='';if(n2)n2.value='';
  profMsg('pwErr','');toast('Password updated');
 }
 function profAccountBox(){
@@ -968,6 +1032,7 @@ export async function profDeleteGo(){
 /* Create an account / Forgot password open the full-screen sign-in screens, with a way back to the app (gateBack) */
 export function profGate(v){cloud.gateForce=true;gateView(v);}
 export function gateBack(){
+ bumpGateNav();
  cloud.gateHide=true;                  /* keep the session; the app stays open until a sign-in screen is asked for again */
  cloud.gateForce=false;cloud.view='login';cloud.formErr='';cloud.gateKey='';renderGate();
 }
@@ -1046,31 +1111,35 @@ export function ensureMembers(){const cid=cloud.churchId;if(cid&&!(cloud.members
 /* Block: from this church (its admins), or from the whole app (the app owner, cid ''). The person loses access and
    their pledge at once, and the database stops them joining again by any route; Unblock on the Blocked list undoes it. */
 export async function blockMember(uid,app){
+ const gen=cloud.gen;
  const L=(cloud.members&&cloud.members.list)||[],u=L.find(x=>x.user_id===uid)||{},who=u.full_name||u.email||'this person';
  const cid=app?null:(cloud.members&&cloud.members.cid)||cloud.churchId;
  const yes=await confirmAsk({title:`Block ${who}${app?' from the app':''}?`,
   body:app?'They lose access to every church, and any pledge linked to this account or its email is removed. They cannot join any church or register one until you unblock them under All churches.'
    :'They lose access to this church, and any pledge linked to this account or its email is removed. They cannot ask to join it again until an admin unblocks them under My church → Blocked.',
   label:'Block',danger:true});
- if(!yes)return;
- if(await acctRpc('block_member',{p_user:uid,p_church:cid},`${who} blocked`)){
+ if(!yes||gen!==cloud.gen)return;   /* D-17 */
+ if(await acctRpc('block_member',{p_user:uid,p_church:cid},`${who} blocked`)&&gen===cloud.gen){
   if(state.placeId)closePlaceSheet();
   cloud.blocks=null;cloud.appBlocks=null;cloud.audit=null;
   if(cloud.members)await reloadMembers();else renderAcct();
-  cloudSync(true);   /* their pledge went with the block: the team list follows */
+  if(gen===cloud.gen)cloudSync(true);   /* their pledge went with the block: the team list follows */
  }
 }
 export async function unblockMember(uid,cid){
+ const gen=cloud.gen;
  const L=((cid?cloud.blocks:cloud.appBlocks)||{}).list||[],b=L.find(x=>x.user_id===uid)||{},who=b.name||b.email||'this person';
  const yes=await confirmAsk({title:`Unblock ${who}?`,body:cid?'They can ask to join this church again. Nothing they had before comes back by itself.':'They can join a church or register one again.',label:'Unblock'});
- if(!yes)return;
- if(await acctRpc('unblock_member',{p_user:uid,p_church:cid||null},`${who} unblocked`)){if(cid)cloud.blocks=null;else cloud.appBlocks=null;cloud.audit=null;renderAcct();}
+ if(!yes||gen!==cloud.gen)return;   /* D-17 */
+ if(await acctRpc('unblock_member',{p_user:uid,p_church:cid||null},`${who} unblocked`)&&gen===cloud.gen){if(cid)cloud.blocks=null;else cloud.appBlocks=null;cloud.audit=null;renderAcct();}
 }
 async function loadBlocks(cid){
  const key=cid?'blocks':'appBlocks';
  if(cloud[key+'Busy'])return;
+ const gen=cloud.gen;   /* D-13 */
  cloud[key+'Busy']=true;
  const r=await acctRpc('church_blocks',{p_church:cid||null});
+ if(gen!==cloud.gen)return;
  cloud[key+'Busy']=false;
  cloud[key]={cid:cid||'',list:r&&Array.isArray(r.data)?r.data:[],err:!(r&&Array.isArray(r.data))};
  renderAcct();
@@ -1094,30 +1163,37 @@ export async function setMember(uid,role,status){
 /* the Leader's (or the Expo admin's) choice of who holds which admin post; a held post is replaced, and a person
    who holds the other post swaps with its holder — the database does it, the screen only asks first */
 export async function setAdminPost(uid,post){
+ const gen=cloud.gen;
  const L=(cloud.members&&cloud.members.list)||[],u=L.find(x=>x.user_id===uid)||{},name=u.full_name||u.email||'this person';
  const holder=post==='none'?null:L.find(x=>x.user_id!==uid&&x.role==='admin'&&x.status==='approved'&&x.admin_post===post);
  const mine=u.role==='admin'&&u.status==='approved'?u.admin_post:'';
  const t=post==='leader'?ADMIN_TITLES[0]:ADMIN_TITLES[1];
  if(post==='none'){
-  if(!await confirmAsk({title:`Take ${name}’s admin post away?`,body:'They stay on as staff and keep seeing the church’s expo data, but they can no longer approve or remove members.',label:'Take it away',danger:true})){await reloadMembers();return;}
+  if(!await confirmAsk({title:`Take ${name}’s admin post away?`,body:'They stay on as staff and keep seeing the church’s expo data, but they can no longer approve or remove members.',label:'Take it away',danger:true})){if(gen===cloud.gen)await reloadMembers();return;}
  }else if(holder&&!mine){
-  if(!await confirmAsk({title:`Make ${name} the ${t}?`,body:`${holder.full_name||holder.email} holds that post now. They stay on as staff.`,label:'Replace',danger:true})){await reloadMembers();return;}
+  if(!await confirmAsk({title:`Make ${name} the ${t}?`,body:`${holder.full_name||holder.email} holds that post now. They stay on as staff.`,label:'Replace',danger:true})){if(gen===cloud.gen)await reloadMembers();return;}
  }else if(holder&&mine){
-  if(!await confirmAsk({title:'Swap the two admin posts?',body:`${name} becomes the ${t} and ${holder.full_name||holder.email} takes ${name}’s post.`,label:'Swap'})){await reloadMembers();return;}
+  if(!await confirmAsk({title:'Swap the two admin posts?',body:`${name} becomes the ${t} and ${holder.full_name||holder.email} takes ${name}’s post.`,label:'Swap'})){if(gen===cloud.gen)await reloadMembers();return;}
  }
+ if(gen!==cloud.gen)return;
  const r=await acctRpc('set_admin_post',{p_user:uid,p_post:post},'Saved ✓');
+ if(gen!==cloud.gen)return;
  await reloadMembers();                                           /* also puts a refused post back in the list */
- if(r&&cloud.acct)await acctReload();
+ if(r&&gen===cloud.gen&&cloud.acct)await acctReload();
 }
 /* approve someone who asked to be the Assistant: approve them as a member, then give the post (asking first if it is held) */
 export async function approveLeader(uid){
- if(!await acctRpc('set_member',{p_user:uid,p_role:'member',p_status:'approved'}))return;
+ const gen=cloud.gen;
+ if(!await acctRpc('set_member',{p_user:uid,p_role:'member',p_status:'approved'})||gen!==cloud.gen)return;
  await reloadMembers();
+ if(gen!==cloud.gen)return;
  await setAdminPost(uid,'leader');
 }
 export async function approveAssistant(uid){
- if(!await acctRpc('set_member',{p_user:uid,p_role:'member',p_status:'approved'}))return;
+ const gen=cloud.gen;
+ if(!await acctRpc('set_member',{p_user:uid,p_role:'member',p_status:'approved'})||gen!==cloud.gen)return;
  await reloadMembers();
+ if(gen!==cloud.gen)return;
  await setAdminPost(uid,'assistant');
 }
 export async function linkMember(uid,cur){
@@ -1126,11 +1202,12 @@ export async function linkMember(uid,cur){
  if(await acctRpc('link_member',{p_user:uid,p_attendee:v.trim()},v.trim()?'Badge linked ✓':'Badge unlinked'))await reloadMembers();
 }
 export async function removeMember(uid){
+ const gen=cloud.gen;
  const u=((cloud.members&&cloud.members.list)||[]).find(x=>x.user_id===uid)||{};
  const yes=await confirmAsk({title:`Remove ${u.full_name||u.email||'this person'}?`,
   body:'Their details and their pledge are deleted from this church, and they lose access to it.',label:'Remove',danger:true});
- if(!yes)return;
- if(await acctRpc('remove_member',{p_user:uid},'Removed')){await reloadMembers();cloudSync(true);}   /* their pledge went too: the team list follows */
+ if(!yes||gen!==cloud.gen)return;   /* D-17 */
+ if(await acctRpc('remove_member',{p_user:uid},'Removed')&&gen===cloud.gen){await reloadMembers();if(gen===cloud.gen)cloudSync(true);}   /* their pledge went too: the team list follows */
 }
 /* an admin's own post: step down with one action. A church may have no admin; the Expo admin appoints one. */
 export function adminPostHTML(m,ranks){
@@ -1146,15 +1223,17 @@ export function adminPostHTML(m,ranks){
    :acctNote('You are this church’s only admin: if you step down it has no admin until the Expo admin appoints one.')}`;
 }
 export async function stepDown(){
- const sole=!((cloud.members&&cloud.members.list)||[]).some(u=>u.role==='admin'&&u.status==='approved'&&cloud.acct&&u.user_id!==cloud.acct.user_id);
+ const gen=cloud.gen,uid=cloud.acct&&cloud.acct.user_id;   /* D-17: capture uid & gen before confirmAsk */
+ if(!uid)return;
+ const sole=!((cloud.members&&cloud.members.list)||[]).some(u=>u.role==='admin'&&u.status==='approved'&&u.user_id!==uid);
  const yes=await confirmAsk({title:'Step down as admin?',
   body:'You become a plain member: this church’s visitors, volunteers and queue are hidden from you. Your account and your own results stay.'+(sole?' The church will have no admin until the Expo admin appoints one.':''),
   label:'Step down',danger:true});
- if(!yes)return;
- const uid=cloud.acct&&cloud.acct.user_id;
- if(!await acctRpc('set_member',{p_user:uid,p_role:'member',p_status:'approved'},'You stepped down — you are a member now'))return;
+ if(!yes||gen!==cloud.gen)return;
+ if(!await acctRpc('set_member',{p_user:uid,p_role:'member',p_status:'approved'},'You stepped down — you are a member now')||gen!==cloud.gen)return;
  cloud.members=null;                     /* a member may no longer list the church's members */
  await acctReload();
+ if(gen!==cloud.gen)return;
  await cloudSync(true);                  /* the saved copy of the church's expo data leaves this device */
 }
 function churchFormHTML(c){
@@ -1166,12 +1245,13 @@ function churchFormHTML(c){
 }
 export async function saveChurch(e,cid){
  e.preventDefault();
- const v=id=>(($('#cf'+id)||{}).value||'').trim();
+ const gen=cloud.gen,v=id=>(($('#cf'+id)||{}).value||'').trim();
  gateBusy('ch','Checking…');   /* (A20b) a double press cannot fire two submits; the button is restored below like the mf/gate forms */
  const r=await acctRpc('update_church',{p_church:cid,p_name:v('Name'),p_city:v('City'),p_phone:v('Phone'),p_email:v('Email')},'Church details saved ✓');
  const b=$("#chGo");if(b){b.disabled=false;b.removeAttribute('aria-busy');b.textContent="Save church details";}
- if(!r)return;
+ if(!r||gen!==cloud.gen||!cloud.acct)return;   /* D-22 */
  if(cloud.acct.platform_admin)await loadPlatform();
+ if(gen!==cloud.gen)return;
  await acctReload();
 }
 
@@ -1201,6 +1281,10 @@ async function fetchExpos(cid){
 }
 /* the Team tab's headline expo: the church's nearest open expo while signed in, the built-in one otherwise */
 const EXPO_DEFAULT={...EXPO_UPCOMING};
+function clearExpos(){
+ cloud.expos=undefined;cloud.adminExpos=undefined;cloud.expoEdit=null;cloud.pledgeExpo='';
+ Object.assign(EXPO_UPCOMING,EXPO_DEFAULT);
+}
 /* who can create, edit and delete Health Expos: an approved church admin, or the platform admin through All churches */
 export const canManageExpos=()=>isAdminAcct()||!!(cloud.acct&&cloud.acct.platform_admin);
 export function manageExpos(){
@@ -1227,22 +1311,25 @@ export function syncExpoHeadline(){
  Object.assign(EXPO_UPCOMING,{sample:false,id:x.id,name:x.name,venue:x.venue||x.address||'Venue to be announced',date:String(x.starts_on).slice(0,10),
   need:x.volunteers_needed>0?x.volunteers_needed:EXPO_DEFAULT.need});
 }
+let _adminExpoBusy='';
 async function loadExpos(){
  if(cloud.expoBusy)return;
- cloud.expoBusy=true;
  const gen=cloud.gen;
+ cloud.expoBusy=true;
  const r=await fetchExpos('');
+ if(gen!==cloud.gen)return;   /* the session this list was asked for is gone: leave the new session's busy flag alone (D-1, D-18) */
  cloud.expoBusy=false;
- if(gen!==cloud.gen)return;   /* the session this list was asked for is gone: it is another church's list (D-1) */
  r.at=Date.now();cloud.expos=r;syncExpoHeadline();
  cloud.acctV++;renderGate();
  renderAcct();render();
 }
 async function loadAdminExpos(cid){
- if(cloud.expoBusy===cid)return;
- cloud.expoBusy=cid;
+ if(_adminExpoBusy===cid)return;   /* D-18: separate from member cloud.expoBusy */
+ const gen=cloud.gen;              /* D-13 */
+ _adminExpoBusy=cid;
  const r=await fetchExpos(cid);
- cloud.expoBusy=false;
+ if(gen!==cloud.gen)return;
+ if(_adminExpoBusy===cid)_adminExpoBusy='';
  cloud.adminExpos={cid,...r};
  renderAcct();
 }
@@ -1252,7 +1339,10 @@ export function acctRetry(what){
  else if(what==='pAdmins')cloud.pAdmins=null;
  else if(what==='expos'){cloud.expos=undefined;cloud.adminExpos=undefined;}
  else if(what==='health'){cloud.health=undefined;cloud.healthErr=false;}
+ else if(what==='pledge'){cloud.pledge=undefined;cloud.pledgeErr=false;cloud.pledgeNetErr=false;}   /* D-10 */
  else if(what==='myTeam'){cloud.myTeam=undefined;cloud.myTeamErr=false;}
+ else if(what==='plans'||what==='adminPlans'){cloud[what]=null;cloud[what+'Err']=null;}             /* D-10 */
+ else if(what==='followups'||what==='adminFollowups'){cloud[what]=null;cloud[what+'Err']=null;}     /* D-10 */
  else if(what==='plat'){cloud.plat=null;cloud.platErr=false;cloud.audit=null;cloud.auditErr=false;}
  else if(what==='audit'){cloud.audit=null;cloud.auditErr=false;}
  else if(what==='myFollow'){cloud.myFollow=null;cloud.myFollowErr=false;}
@@ -1414,14 +1504,16 @@ export async function setExpoStatus(id,status){
  if(r)reloadExpos();
 }
 export async function deleteExpoAsk(id){
+ const gen=cloud.gen;
  const x=((cloud.adminExpos&&cloud.adminExpos.list)||[]).find(e=>e.id===id)||{};
  const yes=await confirmAsk({title:`Delete ${x.name||'this expo'}?`,body:'It disappears for everyone. Volunteers who pledged to it stay on your team list.',label:'Delete',danger:true});
- if(!yes)return;
- if(await acctRpc('delete_expo',{p_id:id},'Expo deleted'))reloadExpos();
+ if(!yes||gen!==cloud.gen)return;   /* D-17 */
+ if(await acctRpc('delete_expo',{p_id:id},'Expo deleted')&&gen===cloud.gen)reloadExpos();
 }
 
 /* --- the platform admin: every church --- */
 export const nOf=(n,w)=>n+' '+w+(Number(n)===1?'':'s');
+const AUDIT_TBL={platform_admins:'platform admin',blocks:'account',attendees:'visitor',volunteers:'volunteer',churches:'church',queue_stations:'queue stations'};   /* G-19 */
 export function platformHTML(){
  if(cloud.adminData)return adminDataHTML();
  if(cloud.plat===null){loadPlatform();return acctSkel(3);}
@@ -1435,7 +1527,7 @@ export function platformHTML(){
   ${platformAdminsHTML()}
   ${acctBox('Blocked from the app',blocksHTML(''))}
   ${acctBox('Recent changes',!cloud.audit?acctSkel(3):cloud.auditErr?retryNote('Could not load the recent changes. Check your connection.','audit'):!cloud.audit.length?acctNote('Nothing changed yet.')
-   :cloud.audit.map(x=>`<div class="leading-snug border-t border-[#123033]/[.07] py-1.5 text-[11px] text-[#33504f]">${esc(String(x.at||'').slice(0,16).replace('T',' '))} · ${esc(x.church||'—')} · ${esc(x.actor||'?')} · ${esc(String(x.op||'').toLowerCase())} ${x.tbl==='platform_admins'?'platform admin':x.tbl==='blocks'?'account':x.tbl==='attendees'?'visitor':'volunteer'} ${esc(x.row_id||'')}</div>`).join(''))}`;
+   :cloud.audit.map(x=>`<div class="leading-snug border-t border-[#123033]/[.07] py-1.5 text-[11px] text-[#33504f]">${esc(String(x.at||'').slice(0,16).replace('T',' '))} · ${esc(x.church||'—')} · ${esc(x.actor||'?')} · ${esc(String(x.op||'').toLowerCase())} ${esc(AUDIT_TBL[x.tbl]||x.tbl||'record')} ${esc(x.row_id||'')}</div>`).join(''))}`;
 }
 /* the platform admins: who they are, and add one by email. The first is made once in the SQL editor; removing one is not in the app yet. */
 function platformAdminsHTML(){
@@ -1452,8 +1544,10 @@ function platformAdminsHTML(){
 }
 async function loadPlatformAdmins(){
  if(cloud.pAdminsBusy)return;
+ const gen=cloud.gen;   /* D-13 */
  cloud.pAdminsBusy=true;
  const r=await acctRpc('admin_platform_admins');
+ if(gen!==cloud.gen)return;
  cloud.pAdminsBusy=false;
  cloud.pAdmins=r&&Array.isArray(r.data)?r.data:[];cloud.pAdminsErr=!(r&&Array.isArray(r.data));
  renderAcct();
@@ -1527,37 +1621,45 @@ export function adminDataHTML(){
 }
 async function loadChurchData(cid){
  if(!cid||!cloud.client||cloud.adminRowsBusy===cid)return;
+ const gen=cloud.gen;   /* D-12, D-13 */
  cloud.adminRowsBusy=cid;
  const r=await acctRpc('admin_church_data',{p_church:cid});
- cloud.adminRowsBusy='';
+ if(cloud.adminRowsBusy===cid)cloud.adminRowsBusy='';
+ if(gen!==cloud.gen||cid!==cloud.adminData)return;
  cloud.adminRows=r&&r.data&&typeof r.data==='object'?r.data:{visitor_count:0,volunteer_count:0,visitors:[],volunteers:[],error:true};
  renderAcct();
 }
 async function loadPlatform(){
  if(cloud.platBusy)return;
+ const gen=cloud.gen;   /* D-13 */
  cloud.platBusy=true;
  const r=await acctRpc('admin_churches');
+ if(gen!==cloud.gen)return;
  cloud.platBusy=false;cloud.platErr=!(r&&Array.isArray(r.data));
  cloud.plat=r&&Array.isArray(r.data)?r.data:[];
  renderAcct();
 }
 async function loadAudit(){
  if(cloud.auditBusy)return;
+ const gen=cloud.gen;   /* D-13 */
  cloud.auditBusy=true;
  const r=await acctRpc('admin_audit',{p_limit:30});
+ if(gen!==cloud.gen)return;
  cloud.auditBusy=false;cloud.auditErr=!(r&&Array.isArray(r.data));
  cloud.audit=r&&Array.isArray(r.data)?r.data:[];
  renderAcct();
 }
 export async function setChurchStatus(id,st){
+ const gen=cloud.gen;
  const c=(cloud.plat||[]).find(x=>x.id===id)||{};
  if(st==='suspended'){
   const yes=await confirmAsk({title:`Pause ${c.name||'this church'}?`,
    body:'Its staff lose access to its visitors and volunteers until you reactivate it.',label:'Pause',danger:true});
-  if(!yes)return;
+  if(!yes||gen!==cloud.gen)return;   /* D-17 */
  }
- if(!await acctRpc('admin_set_church_status',{p_church:id,p_status:st},st==='active'?'Church approved ✓':'Church paused'))return;
+ if(!await acctRpc('admin_set_church_status',{p_church:id,p_status:st},st==='active'?'Church approved ✓':'Church paused')||gen!==cloud.gen)return;
  await loadPlatform();
+ if(gen!==cloud.gen)return;
  if(cloud.churchId===id||(cloud.acct&&cloud.acct.church&&cloud.acct.church.id===id))await cloudSync(true);
 }
 export function manageChurch(id){cloud.adminChurch=id;openAcct('church');}
@@ -1603,13 +1705,28 @@ function orphanPass(){cloud.gen=(cloud.gen||0)+1;cloud.busy=false;cloud.again=fa
    Clears session-owned UI state, async busy flags, realtime/queue/notification channels, and cached account views so
    nothing from one person leaks into the next (A-7, A-8, A-9, C-7, D-4, D-5, D-9, B-10). */
 function clearSessionUi(keepRecovery){
- stopRealtime();notifStop();
+ stopRealtime();notifStop();bumpGateNav();
+ _sentAtt.clear();_adminExpoBusy='';_myTeamAgain=false;++_pledgeSeq;
  cloud.viewEmail='';cloud.pledgeEdit=false;state.mf=null;cloud.pending=false;
+ const ge=$('#gateEmail'),gn=$('#gateName');if(ge)ge.value='';if(gn)gn.value='';   /* A-19 */
  if(!keepRecovery)cloud.recovery=false;
  cloud.isAdmin=undefined;cloud.knownAdmin=false;cloud.approvalUnknown=false;cloud.apprRetryAt=0;cloud.pendingUsers=null;cloud.apprBusy=false;
  cloud.members=null;cloud.membersBusy='';cloud.membersAgain='';
  cloud.myFollow=null;cloud.myFollowBusy=false;cloud.myFollowErr=false;
  cloud.removing='';
+ /* A-11, A-18, D-11, D-18: drop prior account's church-picker state, cached account views and async busy flags */
+ cloud.joinPick=null;cloud.regChurch=false;cloud.regPost='';cloud.dir=null;cloud.wants='member';cloud.wantsBooths=[];cloud.delOpen=false;
+ cloud.health=undefined;cloud.healthBusy=false;cloud.healthErr=false;
+ cloud.pledge=undefined;cloud.pledgeBusy=false;cloud.pledgeErr=false;cloud.pledgeNetErr=false;
+ cloud.myTeam=undefined;cloud.myTeamBusy=false;cloud.myTeamErr=false;
+ cloud.expoBusy=false;cloud.expoSaving=false;clearExpos();
+ cloud.blocks=null;cloud.appBlocks=null;cloud.blocksBusy=false;cloud.appBlocksBusy=false;
+ cloud.plat=null;cloud.platBusy=false;cloud.platErr=false;cloud.audit=null;cloud.auditBusy=false;cloud.auditErr=false;
+ cloud.pAdmins=null;cloud.pAdminsBusy=false;cloud.pAdminsErr=false;
+ cloud.adminChurch='';cloud.adminData='';cloud.adminRows=null;cloud.adminRowsBusy='';
+ cloud.plans=null;cloud.adminPlans=null;cloud.planEdit=null;cloud.plansErr=null;cloud.adminPlansErr=null;
+ cloud.followups=null;cloud.adminFollowups=null;cloud.followupsErr=null;cloud.adminFollowupsErr=null;cloud.inviteLink=null;
+ closeAcct();
 }
 export function cloudAuthEvent(ev,session){
  const u=session&&session.user;
@@ -1619,16 +1736,26 @@ export function cloudAuthEvent(ev,session){
  if(ev==='PASSWORD_RECOVERY'){cloud.recovery=true;cloud.gateKey='';}
  if(u){
   const same=cloud.user&&cloud.user.id===u.id;
+  const switched=!!cloud.user&&!same;
   cloud.user=u;cloud.gateForce=false;noteHealth('auth','ok','Signed in as '+(u.email||''));
   if(!same){
    orphanPass();   /* an account switch orphans the previous account's in-flight pass (E1) */
    clearSessionUi(ev==='PASSWORD_RECOVERY');   /* stops previous realtime/queue/notifs and drops per-user UI state (C-7, A-9, D-4, D-5) */
+   cloud.demo=false;cloud.view='login';
+   if(switched){   /* A-11: an in-place account switch must re-gate and drop User A's account/church before loadAccount resolves */
+    cloud.ready=false;cloud.gateHide=false;cloud.gateKey='';cloud.acct=null;cloud.churchId='';
+    renderGate();
+   }else if(ev==='PASSWORD_RECOVERY'){
+    renderGate();
+   }
    /* An invite link a previous account was offered (it was bound to them when their approved account declined
       it) must not join this one automatically: drop it before the sync below would spend it. A code still
       waiting for its anonymous arrival (owner '') is the normal sign-up round trip and is kept. */
    const own=inviteOwner();
    if(own&&own!==u.id)clearInvite();
    cloud.mode=true;cloud.blocked=false;cloud.lastFull=0;freshCursor();resumeCursor();cloudSync();profileChanged(true);
+  }else if(ev==='PASSWORD_RECOVERY'){
+   renderGate();   /* A-17: recovery link for an already-signed-in user must open the new-password gate at once */
   }
  }else if(ev==='SIGNED_OUT'||ev==='INITIAL_SESSION'){
   /* A session that ends while the desk is open (expired, or revoked elsewhere) puts the sign-in gate back up:
@@ -1641,7 +1768,8 @@ export function cloudAuthEvent(ev,session){
       no "Up to date", no gate lift on a signed-out desk (H4) */
    orphanPass();
    applyRetention();afterMerge();persistNow();      /* the server may already have purged these readings; the saved copy follows */
-   cloud.ready=false;cloud.gateHide=false;}   /* a Back pressed earlier must not outlive the session: gateState() honours gateHide before it looks at ready */
+   cloud.ready=false;cloud.gateHide=false;cloud.gateForce=false;cloud.gateKey='';   /* A-18 */
+   cloud.acct=null;cloud.churchId='';cloud.view='login';}   /* A-18: reopen on login, not signup/verify/forgotSent */
   if(wasIn)cloud.formErr='Your session ended. Sign in again to keep syncing.';   /* one glanceable reason at the gate (A14) */
   healthReset();noteHealth('auth','off','Not signed in.');
   if(ev==='SIGNED_OUT'&&wasIn&&!cloud.signingOut)toast('Signed out — tap the logo to sign in again');
@@ -1653,18 +1781,22 @@ export async function cloudSignIn(e){
  if(!cloud.client)return;
  /* the same handler serves the full-screen gate (data-pre="gate") and the sheet behind the logo */
  const pre=(e.target&&e.target.dataset&&e.target.dataset.pre)||'cloud';
- if(Date.now()<(cloud.signInWaitUntil||0)){cloud.formErr='Too many sign-ins from this network just now. Wait 5 minutes, then try again.';const p=$('#'+pre+'Pass');if(p)p.value='';renderCloudBody();renderGate();return;}   /* a 429 put the sign-in on ice: refuse locally, no server call (A13) */
- const em=($('#'+pre+'Email').value||'').trim(),pw=$('#'+pre+'Pass').value;
  const fail=m=>{cloud.formErr=m;cloud.gateKey='';renderCloudBody();renderGate();profFail();};
+ if(Date.now()<(cloud.signInWaitUntil||0)){const p=$('#'+pre+'Pass');if(p)p.value='';fail('Too many sign-ins from this network just now. Wait 5 minutes, then try again.');return;}   /* A-20: clear gateKey & notify Profile too (A13) */
+ const em=($('#'+pre+'Email').value||'').trim(),pw=$('#'+pre+'Pass').value;
  if(!em||!pw){fail('Enter your staff email and password.');return;}
+ const gen=cloud.gen,nav=gateNav(),view=cloud.view;
  const go=$('#'+pre+'Go');if(go){go.disabled=true;go.textContent='Signing in…';}
  let res;
  try{res=await cloud.client.auth.signInWithPassword({email:em,password:pw});}catch(err){res={error:err};}
+ if(gen!==cloud.gen||nav!==gateNav()||cloud.view!==view)return;   /* A-21: navigated away while sign-in was in flight */
  const msg=res.error?String(res.error.message||''):'';
  if(res.error){
   /* signed up but never clicked the e-mailed link: send them to the screen that can resend it */
   if(res.error.code==='email_not_confirmed'||/email not confirmed/i.test(msg)){
-   cloud.viewEmail=em;cloud.view='verify';cloud.formErr='Your email is not confirmed yet. Open the link we emailed you, then sign in.';cloud.gateKey='';if(pre==='pf'){cloud.gateForce=true;profIdle('pfGo');}renderGate();return;
+   cloud.viewEmail=em;cloud.view='verify';cloud.formErr='Your email is not confirmed yet. Open the link we emailed you, then sign in.';cloud.gateKey='';
+   if(pre!=='gate'){cloud.gateForce=true;cloud.gateHide=false;if(pre==='pf')profIdle('pfGo');else{closeCloud();renderCloudBody();}}   /* A-13 */
+   renderGate();return;
   }
   /* Supabase allows 30 sign-ins per 5 minutes from one network (its default): a hall of desks on one wifi can hit it */
   if(res.error.status===429||/rate limit|too many requests/i.test(msg))cloud.signInWaitUntil=Date.now()+300000;   /* the gate refuses the next attempt locally for five minutes (A13) */
@@ -1696,24 +1828,34 @@ export async function cloudSignOut(force){
  cloud.signingOut=true;
  try{await cloud.client.auth.signOut({scope:'local'});}catch(e){}
  cloud.signingOut=false;cloud.ready=false;cloud.demo=false;cloud.gateHide=false;cloud.gateKey='';
- Object.assign(EXPO_UPCOMING,EXPO_DEFAULT);
- cloud.joinPick=null;cloud.regPost='';cloud.blocks=null;cloud.appBlocks=null;cloud.acct=null;cloud.churchId='';cloud.health=undefined;cloud.dir=null;cloud.regChurch=false;cloud.plat=null;cloud.audit=null;cloud.pAdmins=null;cloud.expos=undefined;cloud.adminExpos=undefined;cloud.expoEdit=null;cloud.pledgeExpo='';cloud.adminChurch='';cloud.adminData='';cloud.adminRows=null;closeAcct();
+ clearExpos();
+ cloud.joinPick=null;cloud.regPost='';cloud.blocks=null;cloud.appBlocks=null;cloud.acct=null;cloud.churchId='';cloud.health=undefined;cloud.dir=null;cloud.regChurch=false;cloud.plat=null;cloud.audit=null;cloud.pAdmins=null;cloud.adminChurch='';cloud.adminData='';cloud.adminRows=null;closeAcct();
  cloud.view='login';cloud.formErr='';cloud.gateForce=false;cloud.delOpen=false;
  cloud.wants='member';cloud.wantsBooths=[];cloud.expoBusy=false;   /* the church step's picks and a load still out are the previous person's (A-1, D-1) */
  cloud.plans=null;cloud.adminPlans=null;cloud.planEdit=null;cloud.plansErr=null;cloud.adminPlansErr=null;cloud.followupsErr=null;cloud.adminFollowupsErr=null;try{localStorage.removeItem(CHURCH_PLANS_KEY);}catch(e){}
  cloud.followups=null;cloud.adminFollowups=null;cloud.inviteLink=null;clearInvite();   /* a stale invite link must not join the next account on this desk */
  cloud.user=null;cloud.mode=false;cloud.blocked=false;cloud.synced={att:{},vol:{}};cloud.rejected={};cloud.rejectedNote=null;cloud.lastFull=0;freshCursor();
  cloud.phase='';cloud.prog={done:0,total:0};cloud.syncedAt=0;   /* the status chrome starts clean for the next account */
- try{localStorage.removeItem(SYNC_KEY);localStorage.removeItem(CHURCH_KEY);localStorage.removeItem(QUAR_KEY);}catch(e){}
+ try{localStorage.removeItem(SYNC_KEY);localStorage.removeItem(CHURCH_KEY);localStorage.removeItem(CHURCH_NAME_KEY);localStorage.removeItem(QUAR_KEY);}catch(e){}
  resetLedgerSig();
  seedDemo();state.sugFor=null;state._goal=null;state.tab=state.tab==='me'?'me':'home';
  closeCloud();render();setCloud('signedout');toast('Signed out — sign in again, or open the practice sandbox');
 }
 
 /* ---------- pull, merge, push ---------- */
-/* The place-guard trigger answers 42501 with hint 'place_guard'. The message test keeps a database that has not
-   been updated yet working. Either way it is one row another desk has moved, not a bad sign-in. */
+/* The place-guard trigger answers 42501 with hint 'place_guard', and the custom-plan trigger with 'custom_plan_guard'.
+   The message tests keep databases that have not been updated yet working. Either way it is one row another desk has
+   changed, not a bad sign-in (G-10). */
 const isPlaceRefusal=e=>!!e&&e.code==='42501'&&(e.hint==='place_guard'||/may place volunteers|choose team leaders/i.test(e.message||''));
+const isCustomPlanRefusal=e=>!!e&&e.code==='42501'&&(e.hint==='custom_plan_guard'||/write a custom plan/i.test(e.message||''));
+/* B-12: attToRow omits chronic_list when empty (for older DBs & ledger compatibility), so updates explicitly send
+   chronic_list: null to clear an earlier value, falling back if an older DB has no chronic_list column yet. */
+let _noChronicCol=false;
+const isNoChronicErr=e=>!!e&&(e.code==='PGRST204'||e.code==='42703')&&/chronic_list/i.test(String(e.message||''));
+const wireRow=(kind,row,fresh)=>kind==='att'&&!fresh&&!_noChronicCol&&!('chronic_list' in row)?{...row,chronic_list:null}:row;
+const _sentAtt=new Set();   /* B-18: newly-registered attendee IDs whose insert was dispatched in this session */
+let _pullRtKeep=null;       /* B-20: IDs received via Realtime while a full pull's fetchIds snapshot is in flight */
+let _resumed={att:false,vol:false};   /* B-24: cursor resumed across reload without cloud.seen populated */
 /* A retry delay plus up to 15 s of random spread: when the venue wifi comes back, every desk would otherwise retry in
    the same second. */
 export const retryIn=ms=>ms+Math.round(Math.random()*15000);
@@ -1727,8 +1869,8 @@ function cloudError(err,where){
  }
  if(err&&(err.code==='PGRST205'||err.code==='PGRST202'||/schema cache|could not find the (table|function)/i.test(msg)))
   {cloud.blocked=true;setCloud('error','The shared database is not set up for your church yet. Ask your church admin to contact the app’s support.');return;}
- /* the place guard also answers 42501, but that is one row another desk has already moved, not a bad sign-in */
- if(err&&(err.code==='42501'||/row-level security|permission denied/i.test(msg))&&!isPlaceRefusal(err))
+ /* the place and custom-plan guards also answer 42501, but those are row-level conflicts, not a bad sign-in (G-10) */
+ if(err&&(err.code==='42501'||/row-level security|permission denied/i.test(msg))&&!isPlaceRefusal(err)&&!isCustomPlanRefusal(err))
   {cloud.blocked=true;setCloud('error','This sign-in is not on the staff list yet. Ask your church admin to approve it (Profile → My church → Staff approval).');return;}
  /* the raw message is already in Details (healthFromError put it there): the status line keeps calm words */
  setCloud('error','Sync hit a problem. It retries by itself — Details has the technical bit.');
@@ -1749,8 +1891,8 @@ export async function cloudSync(manual,pull){
    setCloud('error',cloud.acct?ACCT_MSG[acctGate()]:'This account is not approved yet. Ask the administrator to add it to the staff list (see supabase/README.md).');
    notifWatch();return;
   }
-  if(gen!==cloud.gen){cloud.acct=null;cloud.churchId='';return;}   /* the pass belongs to a session that is gone (E1) */
-  cloud.pending=false;
+  if(gen!==cloud.gen)return;   /* B-13: an orphaned pass from an earlier session must touch nothing of the new session */
+  cloud.pending=false;cloud.blocked=false;   /* B-14: newly approved staff must clear cloud.blocked even on non-manual sync */
   /* A device signing in for the first time may carry edited demo rows. Their ids sit inside the normal numbering
      space, but a real visitor registered before the first sign-in is always numbered above the demo data, and an
      explicit sign-out wipes the device — so here, and only here, "a seed id that was never uploaded" is practice
@@ -1768,21 +1910,34 @@ export async function cloudSync(manual,pull){
      deleted on another desk (~15 bytes a row instead of the whole visitor — the difference between ~150 KB and
      ~8 MB every ten minutes for a 10k-visitor church). In between, only the changed rows. */
   const full=!!manual||!cloud.lastFull||Date.now()-cloud.lastFull>600000;
-  const [ra,rv,ia,iv]=await Promise.all([
-   fetchRows('attendees',cloud.since.att),fetchRows('volunteers',cloud.since.vol),
-   full?fetchIds('attendees'):null,full?fetchIds('volunteers'):null]);
+  /* B-24: after a reload (resumeCursor left cloud.seen empty), "Sync now" does a full fetch once to heal any
+     pre-reload late-committed rows and repopulate cloud.seen without adding egress to automatic reload syncs. */
+  const sinceAtt=manual&&_resumed.att?'':cloud.since.att;
+  const sinceVol=manual&&_resumed.vol?'':cloud.since.vol;
+  const rtKeep=full?{att:new Set(),vol:new Set()}:null;
+  _pullRtKeep=rtKeep;
+  let ra,rv,ia,iv;
+  try{
+   [ra,rv,ia,iv]=await Promise.all([
+    fetchRows('attendees',sinceAtt),fetchRows('volunteers',sinceVol),
+    full?fetchIds('attendees'):null,full?fetchIds('volunteers'):null]);
+  }finally{if(_pullRtKeep===rtKeep)_pullRtKeep=null;}
   if(gen!==cloud.gen)return;
+  if(!sinceAtt)_resumed.att=false;
+  if(!sinceVol)_resumed.vol=false;
   let changed=mergeRemote('att',ra,false)|mergeRemote('vol',rv,false);
-  noteSince('att',ra);noteSince('vol',rv);noteSeen('att',ra);noteSeen('vol',rv);
+  noteSince('att',ra);noteSince('vol',rv);
   if(full){
-   changed|=pruneRemote('att',ia)|pruneRemote('vol',iv);
+   /* B-20: never prune rows returned by fetchRows or delivered via Realtime while fetchIds was in flight */
+   const keepAtt=new Set([...ra.map(r=>r.id),...rtKeep.att]);
+   const keepVol=new Set([...rv.map(r=>r.id),...rtKeep.vol]);
+   changed|=pruneRemote('att',ia,keepAtt)|pruneRemote('vol',iv,keepVol);
    /* The cursor only moves forward, so a row stamped before it (committed late, or missed by a page shifting while
       rows were deleted) would never come back through the changed-since pull. The ids say what exists: fetch any
       this device lacks or holds an older copy of. A normal full pull finds none and sends no extra request. */
    const [wa,wv]=await Promise.all([fetchWanted('attendees','att',ia),fetchWanted('volunteers','vol',iv)]);
    if(gen!==cloud.gen)return;
    changed|=mergeRemote('att',wa,false)|mergeRemote('vol',wv,false);
-   noteSeen('att',wa);noteSeen('vol',wv);
    cloud.lastFull=Date.now();
   }
   /* the same 7-day rule the database applies, on this device, before anything is uploaded: an old record is cleared
@@ -1790,13 +1945,13 @@ export async function cloudSync(manual,pull){
   const pruned=applyRetention();
   if(pruned&&!attendees.some(a=>a.id===state.activeId))state.activeId=(attendees[0]||{}).id||'';
   cloud.phase='push';
-  await pushDirty(gen);
+  const mutated=await pushDirty(gen);
   if(gen!==cloud.gen)return;
   afterMerge();saveSynced();persistNow();
   startRealtime();
-  queueSync();                    /* separate from the visitor sync: a queue problem must never block it */
+  queueSync(manual);              /* C-20: forward manual so "Sync now" runs a full queue sync too */
   setCloud('online');noteHealth('sync','ok',`Up to date: ${attendees.length} visitors, ${volunteers.length} volunteers.`);healthUpload();
-  if(changed||manual)cloudRefresh();
+  if(changed||manual||pruned||mutated)cloudRefresh();   /* B-23, B-16 */
  }catch(err){if(gen===cloud.gen)cloudError(err);}
  finally{
   if(gen===cloud.gen){
@@ -1804,7 +1959,7 @@ export async function cloudSync(manual,pull){
    syncChrome();                    /* the ring and badge settle even when no setCloud ran (nothing to upload) */
    if(cloud.status==='online')cloud.ready=true;      /* the first successful sync lifts the sign-in gate */
    renderGate();
-   if(cloud.againManual){cloud.againManual=false;cloudSync(true);}   /* a queued "Sync now" still gets its pull, not a push-only pass (E3) */
+   if(cloud.againManual){cloud.againManual=false;cloud.againPull=false;cloud.again=false;cloudSync(true);}   /* a queued "Sync now" still gets its pull, not a push-only pass (E3) */
    else if(cloud.againPull){cloud.againPull=false;cloud.again=false;cloudSync();}
    else if(cloud.again){cloud.again=false;cloudQueuePush();}
   }
@@ -1839,7 +1994,7 @@ export async function fetchIds(table){
 function noteSince(kind,rows){for(const r of rows)if(r.updated_at&&r.updated_at>cloud.since[kind])cloud.since[kind]=r.updated_at;}
 /* Where the pull cursor and the "last copy of each row I fetched" start over: sign-in, sign-out, a church change. The
    first pull of a session has no cursor, so it fetches every row and fills `seen` completely. */
-function freshCursor(){cloud.since={att:'',vol:''};cloud.seen={att:new Map(),vol:new Map()};}
+function freshCursor(){cloud.since={att:'',vol:''};cloud.seen={att:new Map(),vol:new Map()};_resumed={att:false,vol:false};}
 /* A page reload keeps its saved copy, so its first sign-in need not download every row again (on the Free plan's
    5 GB of egress a month, a 10k-visitor church re-downloading ≈ 8 MB on every open — the pressure test's figure for
    a whole-table pull — would spend it in a few hundred opens). The cursor saved
@@ -1849,10 +2004,9 @@ function freshCursor(){cloud.since={att:'',vol:''};cloud.seen={att:new Map(),vol
 function resumeCursor(){
  const s=cloud.savedSince;cloud.savedSince=null;
  if(!s)return;
- if(typeof s.att==='string'&&attendees.length)cloud.since.att=s.att;
- if(typeof s.vol==='string'&&volunteers.length)cloud.since.vol=s.vol;
+ if(typeof s.att==='string'&&attendees.length){cloud.since.att=s.att;_resumed.att=!!s.att;}
+ if(typeof s.vol==='string'&&volunteers.length){cloud.since.vol=s.vol;_resumed.vol=!!s.vol;}
 }
-function noteSeen(kind,rows){const m=cloud.seen[kind];for(const r of rows)if(r.updated_at)m.set(r.id,r.updated_at);}
 /* The rows a full pull still has to fetch by id: every id the database lists that this device does not hold, or whose
    updated_at is newer than the copy it last fetched (both strings come from the same select, so they compare as text).
    In small chunks so the request line stays short. */
@@ -1878,15 +2032,26 @@ export function mergeRemote(kind,rows,full=false){
  /* a full pull needs to know every pending row (to keep local edits when deleting what is gone elsewhere); a small
     incremental pull only needs to ask about the rows that arrived */
  const dirtyAll=full?new Set(cloudDirtyList(kind).map(o=>o.id)):null;
- const pending={has:id=>{const refused=cloud.rejected[id]!==undefined;   /* a refused row is never "deleted on the server" (A3) */
+ const isRefused=id=>{   /* B-21: only still refused if the local row still carries the refused signature */
+  const rej=cloud.rejected[id];if(rej===undefined)return false;
+  if(typeof rej!=='string')return true;
+  const i=at.get(id);if(i===undefined)return false;
+  const cur=sigOf(k.toRow(k.list[i]));
+  if(cur===rej)return true;
+  if(cur===sy[id]){delete cloud.rejected[id];if(cloud.rejectedNote&&cloud.rejectedNote.id===id)cloud.rejectedNote=null;}
+  return false;
+ };
+ const pending={has:id=>{const refused=isRefused(id);   /* a refused row is never "deleted on the server" (A3) */
   if(dirtyAll)return dirtyAll.has(id)||refused;const i=at.get(id);return (i!==undefined&&isDirty(kind,k.list[i]))||refused;}};
  let changed=0;
+ const seen=cloud.seen&&cloud.seen[kind];
  for(const [id,row] of remote){
   const obj=k.fromRow(row),s=sigOf(k.toRow(obj)),i=at.has(id)?at.get(id):-1;
-  if(i<0){at.set(id,k.list.length);k.list.push(obj);sy[id]=s;changed=1;}
+  if(i<0){at.set(id,k.list.length);k.list.push(obj);sy[id]=s;if(seen&&row.updated_at)seen.set(id,row.updated_at);changed=1;}
   else if(!pending.has(id)){
    if(sigOf(k.toRow(k.list[i]))!==s){k.list.splice(i,1,obj);changed=1;}
    sy[id]=s;
+   if(seen&&row.updated_at)seen.set(id,row.updated_at);   /* B-24: only record seen when the remote row was actually merged/confirmed */
   }
  }
  for(let i=full?k.list.length-1:-1;i>=0;i--){
@@ -1902,16 +2067,19 @@ export function mergeRemote(kind,rows,full=false){
    rules are exactly mergeRemote's deletion loop — a local row missing from the list was deleted on another desk and
    goes, unless it has a pending edit, in which case only its ledger entry is dropped so the push re-uploads it.
    It never touches the row objects, so a projection pull cannot blank local data. */
-export function pruneRemote(kind,idRows){
+export function pruneRemote(kind,idRows,keep){
  if(!idRows)return 0;
  const k=KINDS[kind],sy=cloud.synced[kind],remote=new Set(idRows.map(r=>r.id));
  const pending=new Set(cloudDirtyList(kind).map(o=>o.id));      /* snapshotted before the ledger changes */
  let changed=0;
  for(let i=k.list.length-1;i>=0;i--){
   const o=k.list[i];
-  if(remote.has(o.id))continue;
+  if(remote.has(o.id)||(keep&&keep.has(o.id)))continue;   /* B-20: keep rows seen in fetchRows or Realtime during this pull */
   if(sy[o.id]===undefined&&!isSeedRow(kind,o))continue;   /* refused on its first upload: never on the server, so not "deleted on another desk" (BUG-A) */
-  if(!pending.has(o.id)&&cloud.rejected[o.id]===undefined){k.list.splice(i,1);delete sy[o.id];changed=1;}   /* demo leftovers, or deleted on another desk */
+  /* B-21: a stale refusal (reverted to sy[o.id]) does not count as refused; isDirty above already cleared it */
+  const rej=cloud.rejected[o.id];
+  const refused=rej!==undefined&&(typeof rej!=='string'||rej===sigOf(k.toRow(o)));
+  if(!pending.has(o.id)&&!refused){k.list.splice(i,1);delete sy[o.id];delete cloud.rejected[o.id];changed=1;}   /* demo leftovers, or deleted on another desk */
   else delete sy[o.id];                                                    /* edited (or refused) here but gone there: upload it again (A3/M5) */
  }
  return changed;
@@ -1925,60 +2093,69 @@ async function pushDirty(gen){
     the upload order and requests are exactly as before) */
  const lists={att:cloudDirtyList('att'),vol:cloudDirtyList('vol')};   /* one snapshot, same rows and order as before */
  cloud.prog={done:0,total:lists.att.length+lists.vol.length};
- let failed=null;   /* the first row error: thrown once the other rows are sent, so the pass still retries */
+ let failed=null,mutated=false;   /* failed = first row error; mutated = local row repaired/renumbered (B-16) */
  syncChrome();
  for(const kind of ['att','vol']){
   const k=KINDS[kind],sy=cloud.synced[kind],list=lists[kind];
   const groups=[[list.filter(o=>sy[o.id]!==undefined),false],[list.filter(o=>sy[o.id]===undefined),true]];
   for(const [group,isFresh] of groups){
    for(let i=0;i<group.length;i+=PUSH_BATCH){
-    if(gen!==cloud.gen)return;   /* signed out mid-pass: no batch and no row is written after the session is gone (H5) */
+    if(gen!==cloud.gen)return mutated;   /* signed out mid-pass: no batch and no row is written after the session is gone (H5) */
     const chunk=group.slice(i,i+PUSH_BATCH);
     if(chunk.length>1){
      const rows=chunk.map(o=>k.toRow(o)),sigs=rows.map(sigOf);
-     const {error}=await (isFresh?cloud.client.from(k.table).insert(rows.map(inChurch)):cloud.client.from(k.table).upsert(rows.map(inChurch),{onConflict:conflictOn()}));
-     if(gen!==cloud.gen)return;   /* the answer belongs to a session that is gone: write none of it (B-4) */
+     const anyChronic=kind==='att'&&isFresh&&rows.some(r=>'chronic_list' in r);
+     const payload=rows.map(r=>inChurch(anyChronic&&!('chronic_list' in r)?{...r,chronic_list:null}:wireRow(kind,r,isFresh)));
+     if(kind==='att'&&isFresh)chunk.forEach(o=>_sentAtt.add(o.id));
+     const {error}=await (isFresh?cloud.client.from(k.table).insert(payload):cloud.client.from(k.table).upsert(payload,{onConflict:conflictOn()}));
+     if(gen!==cloud.gen)return mutated;   /* the answer belongs to a session that is gone: write none of it (B-4) */
      if(!error){chunk.forEach((o,j)=>{sy[o.id]=sigs[j];delete cloud.rejected[o.id];if(cloud.rejectedNote&&cloud.rejectedNote.id===o.id)cloud.rejectedNote=null;});cloud.prog.done+=chunk.length;syncChrome();continue;}   /* a batch that landed takes its rows' stale refusals with it (A15) */
     }
     for(const o of chunk){
-     if(gen!==cloud.gen)return;
+     if(gen!==cloud.gen)return mutated;
      /* one row that keeps failing must not hold back every row after it (P3-1); a lost connection stops the pass */
-     try{await pushOne(kind,o,false,gen);}catch(e){const m=e&&e.message;if(isOfflineErr(m)||isTimeoutErr(m))throw e;failed=failed||e;}
-     if(gen!==cloud.gen)return;cloud.prog.done++;}   /* refused rows count as handled */
+     try{if(await pushOne(kind,o,false,gen))mutated=true;}catch(e){const m=e&&e.message;if(isOfflineErr(m)||isTimeoutErr(m))throw e;failed=failed||e;}
+     if(gen!==cloud.gen)return mutated;cloud.prog.done++;}   /* refused rows count as handled */
     syncChrome();                                                     /* once per chunk, never once per row */
    }
   }
  }
  syncChrome();
  if(failed)throw failed;
+ return mutated;
 }
-/* One row's upload, and the repairs it may need (a taken number, a moved station). Each of them waits on the server,
-   and the session can end or change while it waits: `gen` is the pass's generation, and after every wait a pass
-   whose generation is gone writes nothing more — not to this phone's lists, and not into the next account's
-   church (B-4). */
+/* One row's upload, and the repairs it may need (a taken number, a moved station, an admin custom plan). Each waits on
+   the server, and the session can end or change while it waits: `gen` is the pass's generation, and after every wait a
+   pass whose generation is gone writes nothing more — not to this phone's lists, and not into the next account's
+   church (B-4). Returns true when a local row or list was mutated by a repair (B-16). */
 const passGone=gen=>gen!==undefined&&gen!==cloud.gen;
 async function pushOne(kind,o,again,gen){
  const k=KINDS[kind],row=k.toRow(o),s=sigOf(row),fresh=cloud.synced[kind][o.id]===undefined;
- const q=fresh?cloud.client.from(k.table).insert(inChurch(row)):cloud.client.from(k.table).upsert(inChurch(row),{onConflict:conflictOn()});
+ const send=inChurch(wireRow(kind,row,fresh));
+ if(kind==='att'&&fresh)_sentAtt.add(o.id);
+ const q=fresh?cloud.client.from(k.table).insert(send):cloud.client.from(k.table).upsert(send,{onConflict:conflictOn()});
  const {error}=await q;
- if(passGone(gen))return;
+ if(passGone(gen))return false;
  if(!error){
   cloud.synced[kind][o.id]=s;
   if(cloud.rejected[o.id]!==undefined){            /* an edit after a refusal went through: the refusal is over */
    delete cloud.rejected[o.id];
    if(cloud.rejectedNote&&cloud.rejectedNote.id===o.id)cloud.rejectedNote=null;
   }
-  return;
+  return false;
  }
+ /* B-12: older DB without chronic_list column — remember that and retry once without it */
+ if(kind==='att'&&!fresh&&!again&&!_noChronicCol&&isNoChronicErr(error)){_noChronicCol=true;return pushOne(kind,o,true,gen);}
  if(fresh&&error.code==='23505')return resolveConflict(kind,o,s,gen);
- /* one row's station was changed on another desk: take the server's placement, keep this phone's other edits,
-    and try once more. Never let it stop the rest of the desk (it used to set cloud.blocked). */
- const placeRefused=isPlaceRefusal(error);
- if(placeRefused&&!again&&kind==='vol'&&await resolvePlacement(o,gen))return;
- if(passGone(gen))return;
- if(/^2[23]/.test(error.code||'')||placeRefused){           /* data the database refuses: skip this row, keep syncing the rest */
+ /* one row's station or custom plan was changed on another desk: adopt the server's field, keep this phone's other
+    edits, and try once more. Never let it stop the rest of the desk (it used to set cloud.blocked). */
+ const placeRefused=isPlaceRefusal(error),planRefused=isCustomPlanRefusal(error);
+ if(placeRefused&&!again&&kind==='vol'&&await resolvePlacement(o,gen))return true;
+ if(planRefused&&!again&&kind==='att'&&await resolveCustomPlan(o,gen))return true;   /* G-10 */
+ if(passGone(gen))return false;
+ if(/^2[23]/.test(error.code||'')||placeRefused||planRefused){           /* data the database refuses: skip this row, keep syncing the rest */
   cloud.rejected[o.id]=s;cloud.rejectedNote={id:o.id,msg:String(error.message||'')};
-  toast(`${o.id} was not uploaded. See Cloud status for the reason.`);   /* the raw message is already in Details via rejectedNote (A15) */return;
+  toast(`${o.id} was not uploaded. See Cloud status for the reason.`);   /* the raw message is already in Details via rejectedNote (A15) */return false;
  }
  throw error;
 }
@@ -1994,6 +2171,22 @@ async function resolvePlacement(o,gen){
  o.booth=srv.booth;o.lead=!!srv.lead;o.role=srv.role||'';o.status=srv.status||o.status;
  o.registeredOn=srv.registeredOn;o.checkedIn=!!srv.checkedIn;
  await pushOne('vol',o,true,gen);
+ return true;
+}
+/* G-10: an admin wrote or changed this visitor's customPlan on another desk while this plain staff desk edited
+   another field: adopt the server's customPlan, keep local edits, and retry once so the desk is never blocked. */
+async function resolveCustomPlan(o,gen){
+ let q=cloud.client.from('attendees').select('*').eq('id',o.id);
+ if(cloud.churchId)q=q.eq('church_id',cloud.churchId);
+ const r=await q.maybeSingle();
+ if(passGone(gen))return true;
+ if(r.error)throw r.error;
+ if(!r.data)return false;
+ const srv=KINDS.att.fromRow(r.data);
+ o.interests=o.interests||{};
+ if(srv.interests&&srv.interests.customPlan!==undefined)o.interests.customPlan=srv.interests.customPlan;
+ else delete o.interests.customPlan;
+ await pushOne('att',o,true,gen);
  return true;
 }
 /* the id is already taken on the server */
@@ -2041,18 +2234,28 @@ async function renumberVisitor(o,gen){
 async function resolveConflict(kind,o,s,gen){
  const k=KINDS[kind];
  const {data,error}=await cloud.client.from(k.table).select('*').eq('id',o.id).maybeSingle();
- if(passGone(gen))return;
+ if(passGone(gen))return false;
  if(error)throw error;
- if(data&&sigOf(k.toRow({...k.fromRow(data),created_at:o.created_at}))===s){cloud.synced[kind][o.id]=s;return;}   /* an earlier upload of this very row: the lost first response left only the server's created_at different (E4) */
- if(kind==='att')return renumberVisitor(o,gen);
- /* two desks pledged at the same moment: take the next free volunteer number */
- const ids=await allIds('volunteers');
- if(passGone(gen))return;
- const vnum=id=>parseInt(String(id).replace(/\D/g,''),10)||0;
- const max=Math.max(maxNum(ids,vnum,1000),maxNum(volunteers.map(v=>v.id),vnum,1000));
- const old=o.id;o.id='VOL-'+(max+1);
- if(state.volId===old)state.volId=o.id;
- return pushOne(kind,o,false,gen);
+ if(data&&sigOf(k.toRow({...k.fromRow(data),created_at:o.created_at}))===s){cloud.synced[kind][o.id]=s;return false;}   /* an earlier upload of this very row: the lost first response left only the server's created_at different (E4) */
+ const other=data?k.fromRow(data):null,otherSig=other?sigOf(k.toRow(other)):null;
+ if(kind==='att')await renumberVisitor(o,gen);
+ else{
+  /* two desks pledged at the same moment: take the next free volunteer number */
+  const ids=await allIds('volunteers');
+  if(passGone(gen))return false;
+  const vnum=id=>parseInt(String(id).replace(/\D/g,''),10)||0;
+  const max=Math.max(maxNum(ids,vnum,1000),maxNum(volunteers.map(v=>v.id),vnum,1000));
+  const old=o.id;o.id='VOL-'+(max+1);
+  if(state.volId===old)state.volId=o.id;
+  await pushOne(kind,o,false,gen);
+ }
+ if(passGone(gen))return false;
+ /* B-19: merge the other desk's colliding row we already fetched instead of discarding it until the next full pull */
+ if(other&&!k.list.some(x=>x.id===other.id)){
+  k.list.push(other);cloud.synced[kind][other.id]=otherSig;
+  if(data.updated_at&&cloud.seen&&cloud.seen[kind])cloud.seen[kind].set(other.id,data.updated_at);
+ }
+ return true;
 }
 export function afterMerge(kind){
  if(!kind||kind==='att')if(!attendees.some(a=>a.id===state.activeId))state.activeId=(attendees[0]||{}).id||'';
@@ -2067,6 +2270,7 @@ export async function removeVisitorAsk(id){
  const visitor=attendees.find(x=>x.id===id);
  if(!visitor)return;
  if(cloud.removing)return;                            /* one removal in flight at a time (B-10) */
+ const gen=cloud.gen;                                 /* B-11: capture gen BEFORE confirmAsk so a session switch cancels it */
  const isShared=!!cloud.user;
  if(isShared&&!mayPlace()){toast('This visitor can’t be removed from this account.');return;}
  cloud.removing=id;
@@ -2075,12 +2279,27 @@ export async function removeVisitorAsk(id){
    body:isShared?'Their passport and readings are deleted for every desk in your church. This cannot be undone.'
     :'Their passport and readings are deleted from this device. This cannot be undone.',
    label:'Remove',danger:true});
-  if(!yes)return;
+  if(!yes||gen!==cloud.gen)return;
   // 1. The shared copy, when there is one
-  /* the two waits below can outlast the session: an answer for a session that is gone removes nothing from
-     whoever holds the desk now, whose list may carry the same badge number (B-3) */
-  const gen=cloud.gen;
-  const isOnServer=isShared&&cloud.synced.att[id]!==undefined;
+  let isOnServer=isShared&&cloud.synced.att[id]!==undefined;
+  /* B-18: a brand-new visitor whose insert is still in flight (or whose response was lost) may already be on the
+     server; never silently delete locally while a push is running or without checking the server first */
+  if(isShared&&!isOnServer){
+   if(cloud.busy){toast('Wait a moment — sync is running, then try removing again.');return;}
+   const client=cloud.client;
+   if(client){
+    let chk;
+    try{chk=await client.from('attendees').select('id').eq('id',id).maybeSingle();}catch(e){chk={error:e};}
+    if(gen!==cloud.gen)return;
+    if(chk.error){
+     if(_sentAtt.has(id)||!isNet(chk.error.message)){toast(isNet(chk.error.message)?'Removing a visitor needs a connection — try again when you are online.':(chk.error.message||'That did not work.'));return;}
+    }else if(chk.data){
+     isOnServer=true;
+    }
+   }else if(_sentAtt.has(id)){
+    toast('Removing a visitor needs a connection — try again when you are online.');return;
+   }
+  }
   if(isOnServer){
    const client=cloud.client;
    if(!client){toast('Removing a visitor needs a connection — try again when you are online.');return;}
@@ -2100,6 +2319,7 @@ export async function removeVisitorAsk(id){
   if(i>=0)attendees.splice(i,1);
   delete cloud.synced.att[id];
   delete cloud.rejected[id];
+  _sentAtt.delete(id);
   if(cloud.rejectedNote&&cloud.rejectedNote.id===id)cloud.rejectedNote=null;
   if(state.activeId===id)state.activeId=attendees[0]?attendees[0].id:'';
   saveSyncedSoon();persist();render();
@@ -2158,43 +2378,52 @@ export async function cloudPush(){
  if(!cloudPending()){if(cloud.status==='syncing')setCloud('online');return;}
  const gen=cloud.gen;   /* a sign-out orphans this pass: its return must not put the gate back on "Connecting…" (H5) */
  cloud.busy=true;cloud.phase='push';cloud.prog={done:0,total:0};setCloud('syncing');
- try{await pushDirty(gen);
+ try{
+  const mutated=await pushDirty(gen);
   if(gen!==cloud.gen)return;
   saveSynced();
+  if(mutated){afterMerge();persistNow();}   /* B-16: persist and update selection/seq after renumber/placement/customPlan repair */
   if(gen!==cloud.gen)return;
-  setCloud('online');healthUpload();}
+  setCloud('online');healthUpload();
+  if(mutated)cloudRefresh();
+ }
  catch(err){if(gen===cloud.gen)cloudError(err,'upload');}
- finally{if(gen===cloud.gen){cloud.busy=false;cloud.phase='';syncChrome();if(cloud.again){cloud.again=false;cloudQueuePush();}}}
+ finally{if(gen===cloud.gen){cloud.busy=false;cloud.phase='';syncChrome();
+  /* B-15: honour queued manual sync or reconnect pull too, matching cloudSync */
+  if(cloud.againManual){cloud.againManual=false;cloud.againPull=false;cloud.again=false;cloudSync(true);}
+  else if(cloud.againPull){cloud.againPull=false;cloud.again=false;cloudSync();}
+  else if(cloud.again){cloud.again=false;cloudQueuePush();}}}
 }
 
 /* ---------- live updates from other desks ---------- */
 export function startRealtime(){
  if(!cloud.client)return;
  if(cloud.channel&&cloud.liveChurch===cloud.churchId)return;
- if(cloud.channel){try{cloud.client.removeChannel(cloud.channel);}catch(e){}cloud.channel=null;}   /* another church: its filter is stale */
+ if(cloud.channel){const old=cloud.channel;cloud.channel=null;try{cloud.client.removeChannel(old);}catch(e){}}   /* another church: its filter is stale (B-22) */
  const ch=cloud.client.channel('newstart-live');
+ cloud.channel=ch;   /* set before subscribe so synchronous/asynchronous callbacks see the active channel (B-22) */
  /* Inserts and updates are filtered to this church on the server. Realtime authorises every change against every
     subscriber, so on one shared project a filter keeps other churches' traffic off this desk's checks (Supabase's
     Postgres Changes guide recommends exactly this). Deletes cannot be filtered without `replica identity full`, so
     they stay unfiltered and onRemoteChange keeps judging them by church as before. */
  const mine=cloud.churchId?{filter:'church_id=eq.'+cloud.churchId}:{};
  for(const kind of ['att','vol']){
-  const table=KINDS[kind].table,on=p=>onRemoteChange(kind,p);
+  const table=KINDS[kind].table,on=p=>{if(cloud.channel!==ch)return;onRemoteChange(kind,p);};
   ch.on('postgres_changes',{event:'INSERT',schema:'public',table,...mine},on)
     .on('postgres_changes',{event:'UPDATE',schema:'public',table,...mine},on)
     .on('postgres_changes',{event:'DELETE',schema:'public',table},on);
  }
  cloud.liveChurch=cloud.churchId;
  /* the bell rides the same channel: a notification for this account arrives without any polling */
- if(cloud.user)ch.on('postgres_changes',{event:'INSERT',schema:'public',table:'notifications',filter:'user_id=eq.'+cloud.user.id},p=>onNotifRow(p.new));
- ch.subscribe(st=>{cloud.liveSt=st;healthLive('live',st);if(st==='SUBSCRIBED')cloudSync(false,true);   /* live updates are back: fetch what was missed now, not at the next poll (A16) */});cloud.channel=ch;
+ if(cloud.user)ch.on('postgres_changes',{event:'INSERT',schema:'public',table:'notifications',filter:'user_id=eq.'+cloud.user.id},p=>{if(cloud.channel!==ch)return;onNotifRow(p.new);});
+ ch.subscribe(st=>{if(cloud.channel!==ch)return;cloud.liveSt=st;healthLive('live',st);if(st==='SUBSCRIBED')cloudSync(false,true);   /* live updates are back: fetch what was missed now, not at the next poll (A16, B-22) */});
 }
 export function stopRealtime(){
  if(cloud.channel)noteHealth('live','off','Not connected.');
  cloud.liveSt='';
- if(cloud.channel&&cloud.client){try{cloud.client.removeChannel(cloud.channel);}catch(e){}}
+ const ch=cloud.channel;cloud.channel=null;   /* null before removeChannel so a sync CLOSED callback is ignored (B-22) */
+ if(ch&&cloud.client){try{cloud.client.removeChannel(ch);}catch(e){}}
  queueReset();
- cloud.channel=null;
 }
 /* A desk out of sight (phone in a pocket, laptop lid shut) gives its realtime connection back after two minutes: the
    Free plan allows 200 devices connected at once and counts every change once per listening device, so a desk
@@ -2203,7 +2432,7 @@ export function stopRealtime(){
    last channel closes the socket itself (supabase-js removeChannel). */
 export function pauseRealtime(){
  if(!cloud.client)return;
- for(const k of ['channel','notifChannel'])if(cloud[k]){try{cloud.client.removeChannel(cloud[k]);}catch(e){}cloud[k]=null;}
+ for(const k of ['channel','notifChannel'])if(cloud[k]){const ch=cloud[k];cloud[k]=null;try{cloud.client.removeChannel(ch);}catch(e){}}   /* B-22 */
  cloud.liveSt='';queuePause();
  noteHealth('live','off','Paused while the app is out of sight. It reconnects when you come back.');
 }
@@ -2221,14 +2450,17 @@ export function onRemoteChange(kind,p){
   if(cloud.churchId&&p.old.church_id!==cloud.churchId)return;
   dropRow(kind,id);
  }else if(p.new&&p.new.id){
+  if(_pullRtKeep&&_pullRtKeep[kind])_pullRtKeep[kind].add(p.new.id);   /* B-20: protect mid-pull Realtime arrivals from pruneRemote */
   const obj=k.fromRow(p.new),s=sigOf(k.toRow(obj)),id=obj.id,i=k.list.findIndex(o=>o.id===id);
+  const seen=cloud.seen&&cloud.seen[kind];
   if(i>=0){
    const here=sigOf(k.toRow(k.list[i]));
-   if(here===s){sy[id]=s;return;}                 /* the echo of our own save */
+   if(here===s){sy[id]=s;if(seen&&p.new.updated_at)seen.set(id,p.new.updated_at);return;}                 /* the echo of our own save */
    if(here!==sy[id])return;                      /* we have a pending edit of our own: it wins */
    k.list.splice(i,1,obj);
   }else k.list.push(obj);
   sy[id]=s;
+  if(seen&&p.new.updated_at)seen.set(id,p.new.updated_at);
  }else return;
  afterMerge(kind);saveSyncedSoon();persist();cloudRefresh();
 }
@@ -2240,8 +2472,11 @@ function dropRow(kind,id){
 /* a delete that named no church: read the row back from the server (which reads this church alone) and drop it only
    if the server no longer has it. A failed read keeps the row; the next full pull settles it. */
 async function confirmGone(kind,id){
+ if(!cloud.client||!cloud.user)return;
+ const gen=cloud.gen;   /* B-17: a verification outliving a session or church switch must not delete the next church's row */
  let res;
  try{res=await cloud.client.from(KINDS[kind].table).select('id').eq('id',id);}catch(e){return;}
+ if(gen!==cloud.gen||!cloud.user)return;
  if(!res||res.error||(res.data&&res.data.length))return;
  dropRow(kind,id);afterMerge(kind);saveSyncedSoon();persist();cloudRefresh();
 }
