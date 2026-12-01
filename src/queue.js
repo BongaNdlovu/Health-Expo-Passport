@@ -1132,7 +1132,7 @@ export function queueSync(manual){
 function startQueueRealtime(){
  if(qs.ch&&qs.church===cloud.churchId)return;
  if(!cloud.client)return;
- if(qs.ch){try{cloud.client.removeChannel(qs.ch);}catch(e){}qs.ch=null;}
+ if(qs.ch){const old=qs.ch;qs.ch=null;try{cloud.client.removeChannel(old);}catch(e){}}
  const ch=cloud.client.channel('newstart-queue');
  /* inserts and updates filtered to this church on the server, deletes unfiltered (see startRealtime in account.js) */
  const mine=cloud.churchId?{filter:'church_id=eq.'+cloud.churchId}:{};
@@ -1163,8 +1163,8 @@ function startQueueRealtime(){
 /* out of sight: drop the channel but keep the lines on the device (pauseRealtime in account.js); qs.subbed stays
    set, so the channel that reopens on return re-reads whatever changed meanwhile */
 export function queuePause(){
- if(qs.ch&&cloud.client){try{cloud.client.removeChannel(qs.ch);}catch(e){}}
- qs.ch=null;qs.rt='';
+ const ch=qs.ch;qs.ch=null;qs.rt='';
+ if(ch&&cloud.client){try{cloud.client.removeChannel(ch);}catch(e){}}
 }
 /* Practice mode opens with three demo visitors already in line, so the Queue tab and the tour have something to show. */
 export function seedDemoQueue() {
@@ -1185,8 +1185,8 @@ export function seedDemoQueue() {
 }
 let editSaveSeq=0;
 export function queueReset(){
- if(qs.ch&&cloud.client){try{cloud.client.removeChannel(qs.ch);}catch(e){}}
- qs.ch=null;qs.rt='';qs.church='';qs.subbed=false;qs.ready=false;qs.err='';clearTimeout(qs.retryT);qs.retryT=null;qs.since='';qs.skew=0;qs.confirm='';
+ const ch=qs.ch;qs.ch=null;qs.rt='';qs.church='';qs.subbed=false;qs.ready=false;qs.err='';clearTimeout(qs.retryT);qs.retryT=null;qs.since='';qs.skew=0;qs.confirm='';
+ if(ch&&cloud.client){try{cloud.client.removeChannel(ch);}catch(e){}}
  qs.syncAgain=false;qs.syncAgainManual=false;qs.lastFull=0;
  qs.stations=null;qs.stationsErr=false;qs.edit=null;qs.editBusy=false;editSaveSeq++;   /* the next church's board is its own */
  qs.histCut=false;qAsked.clear();   /* and so are its counts and its "Start…?" answers: badge numbers repeat across churches (C-6) */

@@ -4482,10 +4482,11 @@ function makeServer() {
     r = await as(FU.adm, `select public.set_followup($1, true)`, [FU.m6]);
     ok('turning one off makes room for another', !r.error, r.error && r.error.message);
     await sys(`insert into public.attendees (church_id, id, name, phone, interests) values
-      ($1, 'EXPO-501', 'Given To One', '082 555 0001', jsonb_build_object('followUp', $3::text)), ($1, 'EXPO-502', 'Given To Two', '', jsonb_build_object('followUp', $4::text)),
-      ($2, 'EXPO-503', 'Other Church Visitor', '', jsonb_build_object('followUp', $3::text))`, [FA, FB, FU.m1, FU.m2]);
+      ($1, 'EXPO-501', 'Given To One', '082 555 0001', jsonb_build_object('followUp', $3::text, 'optin', true)), ($1, 'EXPO-502', 'Given To Two', '', jsonb_build_object('followUp', $4::text, 'optin', true)),
+      ($1, 'EXPO-504', 'No Optin Visitor', '082 555 0004', jsonb_build_object('followUp', $3::text, 'optin', false)),
+      ($2, 'EXPO-503', 'Other Church Visitor', '', jsonb_build_object('followUp', $3::text, 'optin', true))`, [FA, FB, FU.m1, FU.m2]);
     r = await as(FU.m1, `select id, name, phone from public.my_followups()`);
-    ok('a follow-up person sees only the visitors given to them, in their own church', !r.error && r.rows.length === 1 && r.rows[0].id === 'EXPO-501' && r.rows[0].phone === '082 555 0001',
+    ok('a follow-up person sees only the opted-in visitors given to them, in their own church (G-17)', !r.error && r.rows.length === 1 && r.rows[0].id === 'EXPO-501' && r.rows[0].phone === '082 555 0001',
       r.error ? r.error.message : JSON.stringify(r.rows));
     r = await as(FU.m1, `select count(*)::int n from public.attendees`);
     ok('…and still cannot read the visitors table itself', !r.error && r.rows[0].n === 0, r.error && r.error.message);
@@ -8185,6 +8186,332 @@ function makeServer() {
       ok('D-7 team leader sees no Check in or Release on another station\'s volunteer, but sees them on their own station',
         !/place-checkin|place-release/.test(htmlOther) && /place-release/.test(htmlOwn));
       g.closePlaceSheet(); C.user = null; C.acct = null; g.resetDemo();
+    }
+  }
+
+  /* ---- 2026-12-01 audit regression checks ---- */
+  {
+    console.log('\nAudit 2026-12-01 regression checks');
+    const C = g.cloud;
+
+    /* A-11: in-place account switch re-gates immediately and drops User A's account/church */
+    {
+      const prevNoCloud = sandbox.NEWSTART_NO_CLOUD, keepClient = C.client;
+      sandbox.NEWSTART_NO_CLOUD = false; C.client = null;
+      C.user = { id: 'u-a11-1', email: 'a11-1@ex.org' }; C.ready = true; C.gateHide = true;
+      C.acct = { church: { id: 'c1', name: 'Church One', status: 'active' }, membership: { role: 'admin', status: 'approved' } };
+      C.churchId = 'c1';
+      g.cloudAuthEvent('SIGNED_IN', { user: { id: 'u-a11-2', email: 'a11-2@ex.org' } });
+      ok('A-11 in-place account switch re-gates and clears ready/gateHide/acct/churchId',
+        C.ready === false && C.gateHide === false && C.acct === null && C.churchId === '' && g.gateState() !== 'hidden',
+        'gate=' + g.gateState() + ' ready=' + C.ready + ' cid=' + C.churchId);
+      C.user = null; C.mode = false; C.client = keepClient; sandbox.NEWSTART_NO_CLOUD = prevNoCloud; g.renderGate();
+    }
+
+    /* A-14: first sign-in error gate does not offer Back to the app */
+    {
+      const prevNoCloud = sandbox.NEWSTART_NO_CLOUD;
+      const prev = { user: C.user, ready: C.ready, demo: C.demo, force: C.gateForce, hide: C.gateHide, st: C.status, mode: C.mode };
+      sandbox.NEWSTART_NO_CLOUD = false;
+      C.user = { id: 'u-a14', email: 'a14@ex.org' }; C.ready = false; C.demo = false; C.gateForce = false; C.gateHide = false; C.mode = true; C.status = 'error'; C.gateKey = '';
+      g.renderGate();
+      ok('A-14 first sign-in error gate omits Back to the app',
+        g.gateState() === 'error' && !/data-action="gateBack"/.test($el('authGateBody').innerHTML),
+        g.gateState());
+      C.user = prev.user; C.ready = prev.ready; C.demo = prev.demo; C.gateForce = prev.force; C.gateHide = prev.hide; C.status = prev.st; C.mode = prev.mode; C.gateKey = '';
+      sandbox.NEWSTART_NO_CLOUD = prevNoCloud; g.renderGate();
+    }
+
+    /* A-15: switching churches quarantines Church 1's unsent rows under Church 1's name, not Church 2's */
+    {
+      g.resetDemo();
+      const keepClient = C.client; C.client = null;
+      C.acct = { church: { id: 'c-a15-1', name: 'Church One', status: 'active' } };
+      C.churchId = 'c-a15-1';
+      g.adoptChurch('c-a15-1');
+      g.attendees.push(g.migrateAttendee({ id: 'EXPO-951', name: 'Unsent Visitor', age: 40, sex: 'Male', s: { sys: 120, dia: 80 }, interests: { consent: true } }));
+      C.acct = { church: { id: 'c-a15-2', name: 'Church Two', status: 'active' } };
+      C.churchId = 'c-a15-2';
+      g.adoptChurch('c-a15-2');
+      const q = JSON.parse(localStorage.getItem('newstart.quarantine.v1') || '{}');
+      ok('A-15 quarantine labels Church 1 unsent rows with Church One, not Church Two',
+        !!q['c-a15-1'] && q['c-a15-1'].name === 'Church One', JSON.stringify(q['c-a15-1']));
+      localStorage.removeItem('newstart.quarantine.v1');
+      localStorage.removeItem('newstart.church.v1');
+      localStorage.removeItem('newstart.churchName.v1');
+      C.acct = null; C.churchId = ''; C.client = keepClient; g.resetDemo();
+    }
+
+    /* A-19: hiding the auth gate clears #gateEmail so the next sign-out does not pre-fill it */
+    {
+      const prevNoCloud = sandbox.NEWSTART_NO_CLOUD, keepClient = C.client, prevSt = C.status;
+      sandbox.NEWSTART_NO_CLOUD = false; C.client = {}; C.status = 'signedout';
+      C.user = null; C.mode = false; C.demo = false; C.ready = false; C.gateHide = false; C.gateForce = false; C.view = 'login'; C.viewEmail = ''; C.gateKey = '';
+      g.renderGate();
+      const inp = $el('gateEmail'); if (inp) inp.value = 'prev-user@church.org';
+      g.gateDemo();
+      C.demo = false; C.gateKey = '';
+      g.renderGate();
+      const after = $el('gateEmail');
+      ok('A-19 hiding the gate clears stale #gateEmail before the next sign-in screen',
+        !/prev-user@church\.org/.test($el('authGateBody').innerHTML) && (!after || after.value === ''), after && after.value);
+      C.client = keepClient; C.status = prevSt; sandbox.NEWSTART_NO_CLOUD = prevNoCloud; g.gateDemo();
+    }
+
+    /* B-11: removeVisitorAsk captures cloud.gen before confirmAsk */
+    {
+      g.resetDemo();
+      const v = g.migrateAttendee({ id: 'EXPO-952', name: 'Stay Safe', age: 40, sex: 'Male', s: { sys: 120, dia: 80 }, interests: { consent: true } });
+      g.attendees.push(v);
+      let rpcCalled = false;
+      const keepClient = C.client;
+      C.user = { id: 'u-b11-1', email: 'b11-1@ex.org' }; C.churchId = 'c1';
+      C.acct = { church: { id: 'c1', name: 'C1', status: 'active' }, membership: { role: 'admin', status: 'approved' } };
+      C.synced.att['EXPO-952'] = 'sig1';
+      C.client = { rpc: async () => { rpcCalled = true; return { error: null }; } };
+      g.setAutoAnswer(null);
+      const p = g.removeVisitorAsk('EXPO-952');
+      await Promise.resolve();
+      C.gen = (C.gen || 0) + 1;
+      C.user = { id: 'u-b11-2', email: 'b11-2@ex.org' }; C.churchId = 'c2';
+      g.answerConfirm(true);
+      await p;
+      ok('B-11 removeVisitorAsk cancels after a session switch during confirmAsk',
+        !rpcCalled && g.attendees.some(x => x.id === 'EXPO-952'), 'rpcCalled=' + rpcCalled);
+      g.setAutoAnswer(true); C.user = null; C.acct = null; C.churchId = ''; C.client = keepClient; g.resetDemo();
+    }
+
+    /* B-12: clearing chronicList sends chronic_list: null on update upsert */
+    {
+      g.resetDemo();
+      const keepClient = C.client;
+      const v = g.migrateAttendee({ id: 'EXPO-953', name: 'Cleared Chronic', age: 45, sex: 'Female', chronicList: '', s: { chronic: 0 }, interests: { consent: true } });
+      g.attendees.length = 0; g.attendees.push(v); g.volunteers.length = 0;
+      C.user = { id: 'u-b12', email: 'b12@ex.org' }; C.mode = true; C.blocked = false; C.churchId = 'c1';
+      C.synced = { att: { 'EXPO-953': 'old-sig' }, vol: {} };
+      let sent = null;
+      C.client = {
+        from() {
+          return {
+            upsert(row) { sent = Array.isArray(row) ? row[0] : row; return Promise.resolve({ error: null }); },
+            insert(row) { sent = Array.isArray(row) ? row[0] : row; return Promise.resolve({ error: null }); },
+          };
+        },
+      };
+      await g.cloudPush();
+      ok('B-12 updating a visitor with cleared chronicList explicitly sends chronic_list: null',
+        !!sent && ('chronic_list' in sent) && sent.chronic_list === null, JSON.stringify(sent && sent.chronic_list));
+      C.user = null; C.mode = false; C.churchId = ''; C.client = keepClient; g.resetDemo();
+    }
+
+    /* B-14: non-manual cloudSync clears cloud.blocked once loadAccount approves staff */
+    {
+      g.resetDemo();
+      const keepClient = C.client;
+      C.user = { id: 'u-b14', email: 'b14@ex.org' }; C.mode = true; C.blocked = true; C.busy = false; C.lastFull = Date.now();
+      const qRes = () => ({ select() { return this; }, gte() { return this; }, gt() { return this; }, eq() { return this; }, order() { return this; }, range() { return Promise.resolve({ data: [], error: null }); }, is() { return Promise.resolve({ count: 0, data: [], error: null }); }, maybeSingle() { return Promise.resolve({ data: null, error: null }); } });
+      C.client = {
+        rpc: async fn => fn === 'my_account' ? { data: { user_id: 'u-b14', church: { id: 'c-b14', name: 'B14', status: 'active' }, membership: { role: 'staff', status: 'approved' } }, error: null }
+          : fn === 'queue_now' ? { data: new Date().toISOString(), error: null } : { data: [], error: null },
+        from: () => qRes(),
+        channel: () => ({ on() { return this; }, subscribe() { return this; } }),
+        removeChannel() {},
+      };
+      await g.cloudSync(false);
+      ok('B-14 non-manual cloudSync clears cloud.blocked when account is approved',
+        C.status === 'online' && C.blocked === false, 'st=' + C.status + ' blocked=' + C.blocked);
+      g.stopRealtime(); g.notifStop(); C.user = null; C.mode = false; C.acct = null; C.churchId = ''; C.client = keepClient; g.resetDemo();
+    }
+
+    /* B-15: cloudPush honors queued againManual in its finally block */
+    {
+      g.resetDemo();
+      const keepClient = C.client;
+      let syncStarted = false;
+      const v = g.migrateAttendee({ id: 'EXPO-954', name: 'Push B15', age: 40, sex: 'Male', s: { sys: 120, dia: 80 }, interests: { consent: true } });
+      g.attendees.length = 0; g.attendees.push(v); g.volunteers.length = 0;
+      C.user = { id: 'u-b15', email: 'b15@ex.org' }; C.mode = true; C.blocked = false; C.busy = false; C.churchId = 'c1';
+      C.synced = { att: {}, vol: {} };
+      C.client = {
+        from: () => ({
+          insert: async () => { C.againManual = true; return { error: null }; },
+          select() { return this; }, gte() { return this; }, gt() { return this; }, eq() { return this; }, order() { return this; }, range: async () => ({ data: [], error: null }), maybeSingle: async () => ({ data: null, error: null }),
+        }),
+        rpc: async fn => { if (fn === 'my_account') syncStarted = true; return { error: { message: 'Failed to fetch' } }; },
+        channel: () => ({ on() { return this; }, subscribe() { return this; } }),
+        removeChannel() {},
+      };
+      await g.cloudPush();
+      await new Promise(r => setTimeout(r, 10));
+      ok('B-15 cloudPush drains queued againManual instead of dropping it',
+        syncStarted && C.againManual === false, 'syncStarted=' + syncStarted + ' againManual=' + C.againManual);
+      C.user = null; C.mode = false; C.churchId = ''; C.client = keepClient; g.resetDemo();
+    }
+
+    /* C-13 & C-14: queueReset (via stopRealtime) closes #queueModal (clearing qs.pick) and closes #tv */
+    {
+      g.resetDemo();
+      g.dispatch('openQueuePick', { dataset: { args: 'bp' } });
+      g.openBigScreen();
+      g.stopRealtime();
+      ok('C-13/C-14 queueReset closes #queueModal and #tv and clears qs.pick/#queueList',
+        g.qs.pick === '' && $el('queueModal').classList.contains('hidden') && $el('queueList').innerHTML === '' && $el('tv').classList.contains('hidden'),
+        'pick=' + g.qs.pick + ' tvHidden=' + $el('tv').classList.contains('hidden'));
+      g.resetDemo();
+    }
+
+    /* D-10: acctRetry clears pledge, plans, adminPlans, and followups error state */
+    {
+      C.pledge = null; C.pledgeErr = true; C.pledgeNetErr = 'net';
+      C.plans = { cid: 'c1', list: [] }; C.plansErr = { cid: 'c1', at: Date.now() };
+      C.adminPlans = { cid: 'c2', list: [] }; C.adminPlansErr = { cid: 'c2', at: Date.now() };
+      C.followups = { cid: 'c1', list: [] }; C.followupsErr = { cid: 'c1', at: Date.now() };
+      g.acctRetry('pledge'); g.acctRetry('plans'); g.acctRetry('adminPlans'); g.acctRetry('followups');
+      ok('D-10 acctRetry resets pledge, plans, adminPlans, and followups errors',
+        C.pledge === undefined && C.pledgeNetErr === false && C.plans === null && C.plansErr === null
+        && C.adminPlans === null && C.adminPlansErr === null && C.followups === null && C.followupsErr === null);
+    }
+
+    /* D-16: editing a registered volunteer with empty pref does not demote them or leave orphan lead */
+    {
+      g.resetDemo();
+      const v = g.volunteers[0];
+      v.status = 'registered'; v.booth = 'bp'; v.lead = true; v.pref = [];
+      g.openVolReg(v.id);
+      const vn = $el('vName'); if (vn) vn.value = v.name;
+      const vp = $el('vPhone'); if (vp) vp.value = v.phone || '082 000 1111';
+      g.saveVolunteer();
+      ok('D-16 saving a registered volunteer with empty pref keeps status, booth, and lead intact',
+        v.status === 'registered' && v.booth === 'bp' && v.lead === true,
+        'status=' + v.status + ' booth=' + v.booth + ' lead=' + v.lead);
+      g.resetDemo();
+    }
+
+    /* D-25: 5.96 of 6 hours does not round needHours down to 0 ("Next badge unlocked") */
+    {
+      const v = g.migrateVolunteer({ id: 'VOL-955', name: 'Almost There', history: [{ expo: 'E1', date: '2026-11-01', hours: 5.96 }] });
+      const tp = g.tierProgress(v), rem = g.tierRemaining(v);
+      ok('D-25 5.96h of 6h stays on Newcomer with non-zero needHours and does not say Next badge unlocked',
+        g.badgeTier(v).name === 'Newcomer' && tp.needHours > 0 && !/unlocked/i.test(rem),
+        'needHours=' + tp.needHours + ' rem=' + rem);
+    }
+
+    /* E-17: low blood sugar (3.5) gives hypoglycaemia sweet-drink advice, not "Cut out sugar" */
+    {
+      g.resetDemo();
+      const a = g.migrateAttendee({ id: 'EXPO-956', name: 'Low Sugar', age: 40, sex: 'Female', s: { sugar: 3.5 }, interests: { consent: true } });
+      g.attendees.push(a); g.state.activeId = a.id;
+      const h = g.viewMetric('sugar');
+      ok('E-17 viewMetric(sugar) for 3.5 mmol/L recommends sweet drink/fruit, not cutting out sugar',
+        /sweet drink or fruit/i.test(h) && !/Cut out sugar/i.test(h), h.slice(0, 200));
+      g.resetDemo();
+    }
+
+    /* E-18: Home visitor list hides expired (>7d) readings via withoutOldReadings */
+    {
+      g.resetDemo();
+      const old = g.migrateAttendee({ id: 'EXPO-957', name: 'Old Visit', age: 50, sex: 'Male',
+        created_at: new Date(Date.now() - 10 * 86400000).toISOString(),
+        s: { sys: 175, dia: 105 }, interests: { consent: true } });
+      g.attendees.push(old);
+      const h = g.viewHome();
+      ok('E-18 viewHome does not render expired (>7d) BP 175/105 readings',
+        !/BP 175\/105/.test(h));
+      g.resetDemo();
+    }
+
+    /* E-19 & E-32 & E-33: partial BP flag blank, Minimal export omits BP medication, XLSX DOS date [33, 0] */
+    {
+      g.resetDemo();
+      const p = g.migrateAttendee({ id: 'EXPO-958', name: 'Partial BP', age: 40, sex: 'Male', s: { sys: 120, dia: null, bpMed: 1 }, interests: { consent: true } });
+      g.attendees.push(p);
+      const full = g.followUpRows('full'), min = g.followUpRows('minimal');
+      const rFull = full.find(x => x[0] === 'EXPO-958');
+      ok('E-19 partial non-crisis BP writes empty BP flag, never Watch: —',
+        rFull[full[0].indexOf('BP flag')] === '', rFull[full[0].indexOf('BP flag')]);
+      ok('E-32 minimal export excludes BP medication column', !min[0].includes('BP medication'));
+      const origBlob = sandbox.Blob; let zipHead = null;
+      sandbox.Blob = function (parts) { zipHead = parts[0]; };
+      g.xlsxBuild([{ name: 'Visitors', rows: min, data: true }]);
+      sandbox.Blob = origBlob;
+      ok('E-33 XLSX ZIP header writes valid 1980-01-01 DOS date [33, 0]',
+        !!zipHead && zipHead[12] === 33 && zipHead[13] === 0, zipHead && (zipHead[12] + ',' + zipHead[13]));
+      g.resetDemo();
+    }
+
+    /* E-21: foodDetail shows daily serving cost instead of full shelf price alongside serving size */
+    {
+      g.resetDemo();
+      g.state.tab = 'plan'; g.render();
+      g.openFood();
+      const main = $el('main').innerHTML;
+      ok('E-21 foodDetail does not print full per-kg shelf price next to daily serving amount',
+        !/Store price:<\/b> about R449/.test(main) && /Serving cost:/.test(main));
+      g.closeFood(); g.resetDemo();
+    }
+
+    /* E-22: resetDemo clears state.vq and viewHome keeps Clear search accessible when state.vq is set */
+    {
+      g.resetDemo();
+      g.state.vq = 'sipho';
+      const h = g.viewHome();
+      ok('E-22 viewHome renders search input & Clear search when state.vq is set even for <=25 visitors',
+        /id="vq"/.test(h) && /data-action="vq-clear"/.test(h));
+      g.resetDemo();
+      ok('E-22 resetDemo clears state.vq', g.state.vq === '', g.state.vq);
+    }
+
+    /* E-23: Home visitor list dot matches Screening Spectrum (high sugar 12.5 gets red dot) */
+    {
+      g.resetDemo();
+      const hi = g.migrateAttendee({ id: 'EXPO-959', name: 'High Sugar Dot', age: 45, sex: 'Female', s: { sugar: 12.5 }, interests: { consent: true } });
+      g.attendees.push(hi);
+      const h = g.viewHome();
+      const idx = h.indexOf('High Sugar Dot');
+      const slice = idx >= 0 ? h.slice(Math.max(0, idx - 300), idx) : '';
+      ok('E-23 visitor with red-flagged sugar 12.5 gets red dot (#dc3522) in Home list',
+        slice.includes('#dc3522'), slice.slice(-120));
+      g.resetDemo();
+    }
+
+    /* E-24: workOnHTML shows danger-range warning even when routine lifestyle needs exist */
+    {
+      g.resetDemo();
+      const hypo = g.migrateAttendee({ id: 'EXPO-960', name: 'Hypo Veg', age: 40, sex: 'Male', s: { sugar: 2.5, veg: 2 }, interests: { consent: true } });
+      g.attendees.push(hypo); g.state.activeId = hypo.id;
+      const h = g.viewResults();
+      ok('E-24 viewResults displays danger-range emergency warning alongside routine needs',
+        /danger range/i.test(h));
+      g.resetDemo();
+    }
+
+    /* E-26: cholesterol 5.1 wording says Good is under 5.0 */
+    {
+      const ch = g.migrateAttendee({ id: 'EXPO-961', name: 'Chol 51', age: 45, sex: 'Male', s: { chol: 5.1 }, interests: { consent: true } });
+      const line = g.problemOf(ch, 'bmi');
+      ok('E-26 cholesterol 5.1 says Good is under 5.0 (not 5.2)',
+        /Good is under 5\.0/.test(line) && !/5\.2/.test(line), line);
+    }
+
+    /* E-30 & E-35: negative healthy factor years format cleanly; low BP 85/50 never renders −-5 */
+    {
+      g.resetDemo();
+      const fit = g.migrateAttendee({ id: 'EXPO-962', name: 'Fit LowBP', age: 40, sex: 'Male', heightCm: 175,
+        s: { sys: 85, dia: 50, sugar: 5.0, chol: 4.0, weight: 68, veg: 6, walk: 45, water: 8, sleep: 8 }, interests: { consent: true } });
+      g.attendees.push(fit); g.state.activeId = fit.id;
+      const h = g.viewResults();
+      ok('E-30 fit visitor breakdown formats negative healthy years instead of ±0.0',
+        /text-brand-700">-\d+\.\d</.test(h));
+      ok('E-35 low BP 85/50 never renders double minus (−-5) in Results simulator',
+        !/−-/.test(h));
+      g.resetDemo();
+    }
+
+    /* F-24: migrateAttendee normalizes interests: null to {} */
+    {
+      const m = g.migrateAttendee({ id: 'EXPO-963', name: 'Null Interests', interests: null });
+      ok('F-24 migrateAttendee normalizes null interests to {}',
+        m.interests !== null && typeof m.interests === 'object' && !Array.isArray(m.interests), JSON.stringify(m.interests));
     }
   }
 
