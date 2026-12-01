@@ -236,8 +236,10 @@ drop trigger if exists queue_entries_touch on public.queue_entries;
 create trigger queue_entries_touch before insert or update on public.queue_entries
   for each row execute function public.queue_touch();
 
--- G-1: the moves a queue entry may make, checked here as well as in the app (queue.js qMove's "from" lists), so a
--- client other than the app cannot, for example, mark someone done who was never served. Same status is not a move.
+-- G-1 / G-15: the moves a queue entry may make, checked here as well as in the app (queue.js qMove's "from" lists),
+-- so a client other than the app cannot, for example, mark someone done who was never served or insert a row already
+-- done. Same status is not a move.
+--   INSERT  -> must start as waiting (called_at / finished_at cleared)
 --   waiting -> serving (called) or left (walked off)
 --   serving -> waiting (put back, keeps the place), done, or left
 --   done    -> serving (Start again)
@@ -248,6 +250,14 @@ language plpgsql
 set search_path = ''
 as $$
 begin
+  if tg_op = 'INSERT' then
+    if new.status is distinct from 'waiting' then
+      raise exception 'A new queue entry must start as waiting, not %', coalesce(new.status, 'null') using errcode = '23514';
+    end if;
+    new.called_at := null;
+    new.finished_at := null;
+    return new;
+  end if;
   if new.status is distinct from old.status and not (
        (old.status = 'waiting' and new.status in ('serving', 'left'))
     or (old.status = 'serving' and new.status in ('waiting', 'done', 'left'))
@@ -260,7 +270,7 @@ begin
 end;
 $$;
 drop trigger if exists queue_entries_move_guard on public.queue_entries;
-create trigger queue_entries_move_guard before update of status on public.queue_entries
+create trigger queue_entries_move_guard before insert or update of status on public.queue_entries
   for each row execute function public.queue_move_ok();
 
 -- a person can only be in one line at a time at the same station: per church, so that index is made in the CHURCHES
@@ -818,7 +828,8 @@ begin
   if not public.is_admin() then
     raise exception 'admins only' using errcode = '42501';
   end if;
-  update public.memberships m set status = 'approved', role = case when m.role = 'member' then 'staff' else m.role end
+  -- G-9: staff_approve only ever approves pending members as 'staff' (never elevates a pending 'admin' row)
+  update public.memberships m set status = 'approved', role = 'staff'
   where m.user_id = p_user and m.church_id = public.staff_church() and m.status = 'pending'
     and exists (select 1 from auth.users u where u.id = p_user and u.email_confirmed_at is not null);
   if not found then
@@ -1122,7 +1133,10 @@ begin
   end if;
   v_was := v_m.role = 'admin' and v_m.status = 'approved';
   v_will := p_role = 'admin' and p_status = 'approved';
-  if v_was is distinct from v_will and p_user <> v_uid and not public.church_leader_of(v_m.church_id) then
+  -- G-9: a non-leader (e.g. Assistant) may never set role = 'admin' on anyone (even pending or self), and may only
+  -- touch an approved admin post when stepping themselves down to staff/member
+  if not public.church_leader_of(v_m.church_id)
+     and (p_role = 'admin' or (v_was is distinct from v_will and p_user <> v_uid)) then
     raise exception 'Only the Health Department Leader or the Expo admin can change the admin posts.' using errcode = '42501';
   end if;
   -- a third promotion (or approval) is refused until one steps down
@@ -1500,7 +1514,7 @@ begin
 end;
 $$;
 
--- the visitors given to me, if I am an approved follow-up person of an active church
+-- the visitors given to me, if I am an approved follow-up person of an active church (only visitors who opted in — G-17)
 create or replace function public.my_followups()
 returns table (id text, name text, phone text, email text, created_at timestamptz)
 language sql
@@ -1511,7 +1525,9 @@ as $$
   select a.id, a.name, coalesce(a.phone, ''), coalesce(a.email, ''), a.created_at
   from public.memberships m
   join public.churches c on c.id = m.church_id and c.status = 'active'
-  join public.attendees a on a.church_id = m.church_id and a.interests ->> 'followUp' = m.user_id::text
+  join public.attendees a on a.church_id = m.church_id
+    and a.interests ->> 'followUp' = m.user_id::text
+    and coalesce(a.interests ->> 'optin', 'false') = 'true'
   where m.user_id = (select auth.uid()) and m.followup and m.status = 'approved'
   order by a.created_at desc
   limit 500;
@@ -1534,8 +1550,8 @@ as $$
   select jsonb_build_object('id', v.id, 'name', v.name, 'phone', v.phone, 'email', v.email, 'status', v.status,
     'pledge_expos', v.pledge_expos, 'skills', v.skills, 'pref', v.pref, 'pref2', v.pref2,
     'availability', v.availability, 'shirt', v.shirt, 'emergency', v.emergency, 'notes', v.notes,
-    'pledged_on', v.pledged_on, 'since', v.since, 'booth', v.booth, 'role', v.role, 'shift', v.shift, 'lead', v.lead,
-    'expo_id', v.expo_id)
+    'pledged_on', v.pledged_on, 'registered_on', v.registered_on, 'since', v.since, 'booth', v.booth, 'role', v.role,
+    'shift', v.shift, 'lead', v.lead, 'expo_id', v.expo_id)
   from public.memberships m
   join public.churches c on c.id = m.church_id and c.status = 'active'
   join public.volunteers v on v.church_id = m.church_id and v.id = m.volunteer_id
@@ -1559,7 +1575,7 @@ declare
   v_name text; v_phone text; v_email text; v_expos integer;
   v_skills text[]; v_pref text[]; v_avail text[];
   v_list jsonb;
-  v_expo uuid; v_exp_id uuid; v_exp_dead date;
+  v_expo uuid; v_cur_expo uuid; v_exp_id uuid; v_exp_dead date;
 begin
   if v_uid is null then raise exception 'sign in first' using errcode = '42501'; end if;
   select * into v_m from public.memberships m where m.user_id = v_uid;
@@ -1573,26 +1589,31 @@ begin
   v_name  := left(btrim(coalesce(p ->> 'name', '')), 200);
   v_phone := left(btrim(coalesce(p ->> 'phone', '')), 40);
   v_email := left(btrim(coalesce(p ->> 'email', '')), 254);
-  v_expos := coalesce(nullif(regexp_replace(coalesce(p ->> 'pledgeExpos', ''), '\D', '', ''), '')::integer, 1);
+  v_expos := coalesce(nullif(left(regexp_replace(coalesce(p ->> 'pledgeExpos', ''), '\D', '', 'g'), 4), '')::integer, 1);
   v_expos := greatest(1, least(v_expos, 30));
   if length(btrim(v_name)) = 0 then raise exception 'Enter your full name.'; end if;
   if v_phone = '' and v_email = '' then raise exception 'Add a mobile number or an email address, so the team can reach you.'; end if;
-  -- lists arrive as JSON arrays of short booth/skill keys; anything longer or bigger is dropped, not stored
+  -- lists arrive as JSON arrays of short booth/skill keys; anything longer or bigger is dropped, not stored (G-16: LIMIT inside subquery)
   v_list := p -> 'skills';
   v_skills := case when jsonb_typeof(v_list) = 'array' then
-    (select coalesce(array_agg(left(btrim(x), 40)), '{}'::text[]) from (select jsonb_array_elements_text(v_list) x) s where btrim(x) <> '' limit 20)
+    (select coalesce(array_agg(s.x), '{}'::text[]) from (select left(btrim(x), 40) x from jsonb_array_elements_text(v_list) x where btrim(x) <> '' limit 20) s)
     else '{}'::text[] end;
   v_list := p -> 'availability';
   v_avail := case when jsonb_typeof(v_list) = 'array' then
-    (select coalesce(array_agg(left(btrim(x), 40)), '{}'::text[]) from (select jsonb_array_elements_text(v_list) x) s where btrim(x) <> '' limit 20)
+    (select coalesce(array_agg(s.x), '{}'::text[]) from (select left(btrim(x), 40) x from jsonb_array_elements_text(v_list) x where btrim(x) <> '' limit 20) s)
     else '{}'::text[] end;
   v_list := p -> 'pref';
   v_pref := case when jsonb_typeof(v_list) = 'array' then
-    (select coalesce(array_agg(left(btrim(x), 40)), '{}'::text[]) from (select jsonb_array_elements_text(v_list) x) s where btrim(x) <> '' limit 2)
+    (select coalesce(array_agg(s.x), '{}'::text[]) from (select left(btrim(x), 40) x from jsonb_array_elements_text(v_list) x where btrim(x) <> '' limit 2) s)
     else '{}'::text[] end;
-  -- the expo this pledge is for (optional): one of this church's open expos, before its sign-up deadline
+  -- the expo this pledge is for (optional): one of this church's open expos, before its sign-up deadline.
+  -- G-13: when updating an existing pledge whose expo is unchanged, allow contact/shirt edits after sign-ups close.
   v_expo := nullif(p ->> 'expoId', '')::uuid;
-  if v_expo is not null then
+  if v_m.volunteer_id is not null then
+    select v.expo_id into v_cur_expo from public.volunteers v
+     where v.church_id = v_m.church_id and v.id = v_m.volunteer_id;
+  end if;
+  if v_expo is not null and v_expo is distinct from v_cur_expo then
     select e.id, e.signup_deadline into v_exp_id, v_exp_dead from public.expos e
      where e.id = v_expo and e.church_id = v_m.church_id and e.status = 'open';
     if v_exp_id is null then raise exception 'That expo is not open for sign-ups.'; end if;
@@ -1662,11 +1683,14 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
-declare v_m public.memberships; v_row public.volunteers;
+declare v_uid uuid := (select auth.uid()); v_m public.memberships; v_row public.volunteers;
 begin
-  if (select auth.uid()) is null then raise exception 'sign in first' using errcode = '42501'; end if;
-  select * into v_m from public.memberships m where m.user_id = (select auth.uid());
-  if v_m.user_id is null or v_m.volunteer_id is null then raise exception 'You have no pledge to deregister.'; end if;
+  if v_uid is null then raise exception 'sign in first' using errcode = '42501'; end if;
+  select * into v_m from public.memberships m where m.user_id = v_uid;
+  if v_m.user_id is null or v_m.volunteer_id is null then
+    raise exception 'You have no pledge on the team list.';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('vol:' || v_m.church_id::text));
   select * into v_row from public.volunteers v
    where v.church_id = v_m.church_id and v.id = v_m.volunteer_id for update;
   if not found then raise exception 'Your pledge could not be found — ask your church''s admin.'; end if;
@@ -2056,6 +2080,10 @@ begin
           or (public.can_place(v_a.booth, v_b.booth) and public.can_place(v_b.booth, v_a.booth))) then
     raise exception 'A team leader may only swap within their own station, or one of their people with somebody unplaced' using errcode = '42501';
   end if;
+  -- G-12: only church admins choose team leaders; a non-admin team leader cannot swap a leader row
+  if not public.is_admin() and (v_a.lead or v_b.lead) then
+    raise exception 'Only the church''s admins choose team leaders' using errcode = '42501';
+  end if;
   perform set_config('newstart.lead_ok', 'on', true);
   v_a_lead := v_a.lead; v_b_lead := v_b.lead;
   update public.volunteers v set lead = false
@@ -2063,10 +2091,19 @@ begin
   update public.volunteers v set booth = case when v.id = v_a.id then v_b.booth else v_a.booth end
    where v.church_id = v_church and v.id in (v_a.id, v_b.id);
   update public.volunteers v set lead = true, role = 'Team leader'
-   where v.church_id = v_church and ((v.id = v_a.id and v_b_lead) or (v.id = v_b.id and v_a_lead));
+   where v.church_id = v_church and v.booth is not null
+     and ((v.id = v_a.id and v_b_lead) or (v.id = v_b.id and v_a_lead));
+  perform set_config('newstart.lead_ok', '', true);
   /* somebody who arrives at a station is registered, exactly as place_volunteer would have made them */
   update public.volunteers v set status = 'registered', registered_on = coalesce(v.registered_on, current_date)
    where v.church_id = v_church and v.id in (v_a.id, v_b.id) and v.booth is not null and v.status = 'prospect';
+  /* G-11: somebody moved off a station to booth = null returns to prospect with check-in, shift and date cleared */
+  perform set_config('newstart.checkin_ok', 'on', true);
+  update public.volunteers v set
+    status = 'prospect', checked_in = false, shift = '', registered_on = null, updated_at = now()
+   where v.church_id = v_church and v.id in (v_a.id, v_b.id) and v.booth is null
+     and (v.status <> 'prospect' or v.checked_in or v.shift <> '' or v.registered_on is not null);
+  perform set_config('newstart.checkin_ok', '', true);
   return query select * from public.volunteers v where v.church_id = v_church and v.id in (v_a.id, v_b.id);
 end;
 $$;
@@ -2382,13 +2419,13 @@ begin
                    and n.title = left('New pledge: ' || new.name, 120) and n.created_at > now() - interval '1 hour') then
     insert into public.notifications (church_id, user_id, kind, title, body)
     select new.church_id, m.user_id, 'pledge', left('New pledge: ' || new.name, 120),
-           case when cardinality(new.pref) = 0 then 'They did not choose a station yet.'
-                else 'They asked for ' || (select string_agg(public.booth_title(x), ', ') from unnest(new.pref) x) || '.' end
+           left(case when cardinality(coalesce(new.pref, '{}')) = 0 then 'They did not choose a station yet.'
+                else 'They asked for ' || (select string_agg(public.booth_title(x), ', ') from unnest(new.pref) x) || '.' end, 300)
     from public.memberships m
     where m.church_id = new.church_id and m.role = 'admin' and m.status = 'approved';
     insert into public.notifications (church_id, user_id, kind, title, body)
     select distinct new.church_id, lm.user_id, 'pledge', left('New pledge for your station: ' || new.name, 120),
-           'They asked for ' || public.booth_title(l.booth) || '.'
+           left('They asked for ' || public.booth_title(l.booth) || '.', 300)
     from public.volunteers l
     join public.memberships lm on lm.church_id = l.church_id and lm.volunteer_id = l.id
     where l.church_id = new.church_id and l.lead and l.booth = any (coalesce(new.pref, '{}'));
@@ -2625,9 +2662,16 @@ begin
            left(coalesce(nullif(btrim(p_full_name), ''), u.raw_user_meta_data ->> 'full_name', ''), 200), left(btrim(coalesce(p_phone, '')), 40)
     from auth.users u where u.id = v_uid;
   else
-    -- already in this church: approve them, and raise a member to staff if that is what the link is for (never lower an admin)
+    -- already in this church: approve them, and raise a member to staff if that is what the link is for
+    -- (never lower an already-approved admin, and never approve a pending row as admin — G-9)
     update public.memberships m
-    set status = 'approved', role = case when m.role = 'member' and v_inv.role = 'staff' then 'staff' else m.role end, updated_at = now()
+    set status = 'approved',
+        role = case
+                 when m.status <> 'approved' and m.role = 'admin' then v_inv.role
+                 when m.role = 'member' and v_inv.role = 'staff' then 'staff'
+                 else m.role
+               end,
+        updated_at = now()
     where m.user_id = v_uid;
   end if;
   update public.church_invites i set uses = i.uses + 1 where i.code = v_inv.code;
@@ -3384,7 +3428,8 @@ insert into public.schema_migrations (version) values
   ('20261113_baseline'),
   ('20261117_queue_move_guard'),
   ('20261118_volunteer_checkin'),
-  ('20261119_audit_fixes')
+  ('20261119_audit_fixes'),
+  ('20261201_audit_fixes')
 on conflict do nothing;
 
 -- ================================================================ AFTER RUNNING THE SCRIPT

@@ -504,6 +504,169 @@ const PROJ = path.join(__dirname, '..');
     && g7Note && /^Checked-in volunteer left: Checked Leaver/.test(g7Note.title) && /station needs cover/.test(g7Note.body),
     JSON.stringify(g7Note));
 
+  // ---- 19. 2026-12-01 audit DB fixes (G-9, G-11..G-18) ----
+  console.log('\n19. 2026-12-01 audit fixes (G-9, G-11..G-18)');
+
+  // G-9: close both Assistant-to-Leader privilege escalation paths (set_member + join_with_invite / staff_approve)
+  const G9_ASST = '00000000-0000-4000-8000-0000000009a1';
+  const G9_ACC  = '00000000-0000-4000-8000-0000000009a2';
+  for (const [id, em] of [[G9_ASST, 'g9asst@example.org'], [G9_ACC, 'g9acc@example.org']])
+    await SQL(`insert into auth.users (id,email,raw_user_meta_data,email_confirmed_at) values ($1,$2,$3,now())`, [id, em, JSON.stringify({ full_name: em })]);
+  const G9C = (await as(G9_ASST, `select public.register_church('G9 Church','Town','','','assistant') as id`)).rows[0].id;
+  await as(U.alice, `select public.admin_set_church_status($1,'active')`, [G9C]);
+  await as(G9_ACC, `select public.join_church($1,'Accomplice','')`, [G9C]);
+  const g9Inv = (await as(G9_ASST, `select public.create_church_invite($1,'staff') as c`, [G9C])).rows[0].c;
+  r = await as(G9_ASST, `select public.set_member($1,'admin','pending')`, [G9_ASST]);
+  ok('G-9a Assistant cannot set themselves to admin/pending to re-approve as Leader',
+    !!r.error && r.error.code === '42501'
+    && (await SQL(`select role, status, admin_post from public.memberships where user_id=$1`, [G9_ASST]))[0].admin_post === 'assistant', msg(r));
+  r = await as(G9_ASST, `select public.set_member($1,'admin','pending')`, [G9_ACC]);
+  ok('G-9b Assistant cannot set an accomplice to admin/pending',
+    !!r.error && r.error.code === '42501'
+    && (await SQL(`select role from public.memberships where user_id=$1`, [G9_ACC]))[0].role === 'member', msg(r));
+  // defense-in-depth: even if a pending admin row exists in memberships, neither staff_approve nor join_with_invite approves it as admin
+  await SQL(`update public.memberships set role='admin', status='pending' where user_id=$1`, [G9_ACC]);
+  r = await as(G9_ASST, `select public.staff_approve($1)`, [G9_ACC]);
+  let g9m = (await SQL(`select role, status, admin_post from public.memberships where user_id=$1`, [G9_ACC]))[0];
+  ok('G-9b staff_approve downgrades a pending admin row to staff (never assigns leader)',
+    !r.error && g9m.role === 'staff' && g9m.status === 'approved' && g9m.admin_post === null, msg(r) + ' ' + JSON.stringify(g9m));
+  await SQL(`update public.memberships set role='admin', status='pending' where user_id=$1`, [G9_ACC]);
+  r = await as(G9_ACC, `select public.join_with_invite($1,'Accomplice','')`, [g9Inv]);
+  g9m = (await SQL(`select role, status, admin_post from public.memberships where user_id=$1`, [G9_ACC]))[0];
+  ok('G-9a join_with_invite downgrades a pending admin row to the invite role (never assigns leader)',
+    !r.error && g9m.role === 'staff' && g9m.status === 'approved' && g9m.admin_post === null, msg(r) + ' ' + JSON.stringify(g9m));
+  r = await as(G9_ASST, `select public.join_with_invite($1)`, [g9Inv]);
+  g9m = (await SQL(`select role, status, admin_post from public.memberships where user_id=$1`, [G9_ASST]))[0];
+  ok('G-9 an already-approved Assistant opening an invite link stays Assistant (never becomes Leader)',
+    !r.error && g9m.role === 'admin' && g9m.admin_post === 'assistant', msg(r) + ' ' + JSON.stringify(g9m));
+
+  // G-11 & G-12: swap_volunteers resets displaced boothless volunteer to prospect & blocks non-admin leader swaps
+  await SQL(`update public.volunteers set lead=false, role='' where church_id=$1 and booth='bp' and lead`, [B]);
+  await SQL(`insert into public.volunteers (church_id,id,name,status,booth,lead,role) values ($1,'VOL-9910','Dave BP Lead','registered','bp',true,'Team leader')`, [B]);
+  await SQL(`update public.memberships set volunteer_id='VOL-9910', role='member', status='approved' where user_id=$1`, [U.dave]);
+  await SQL(`insert into public.volunteers (church_id,id,name,status,booth,checked_in,shift,registered_on)
+    values ($1,'VOL-9911','Swap CheckedIn','checkedin','bp',true,'08:30-11:00',current_date),
+           ($1,'VOL-9912','Swap Prospect','prospect',null,false,'',null),
+           ($1,'VOL-9913','Swap Member','registered','bp',false,'09:00-12:00',current_date),
+           ($1,'VOL-9914','Swap Waiting','prospect',null,false,'',null)`, [B]);
+  r = await as(U.carol, `select * from public.swap_volunteers('VOL-9911','VOL-9912')`);
+  const g11Out = (await SQL(`select status, booth, checked_in, shift, registered_on from public.volunteers where church_id=$1 and id='VOL-9911'`, [B]))[0];
+  const g11In  = (await SQL(`select status, booth, registered_on from public.volunteers where church_id=$1 and id='VOL-9912'`, [B]))[0];
+  ok('G-11 swap_volunteers resets the volunteer moved to booth=null back to prospect and clears check-in, shift and date',
+    !r.error && g11Out.booth === null && g11Out.status === 'prospect' && g11Out.checked_in === false && g11Out.shift === '' && g11Out.registered_on === null
+    && g11In.booth === 'bp' && g11In.status === 'registered' && g11In.registered_on !== null,
+    msg(r) + ' out=' + JSON.stringify(g11Out) + ' in=' + JSON.stringify(g11In));
+
+  r = await as(U.dave, `select * from public.swap_volunteers('VOL-9910','VOL-9914')`);
+  ok('G-12 non-admin team leader cannot hand off their leader title by swapping with an unplaced volunteer',
+    !!r.error && r.error.code === '42501' && /choose team leaders/.test(r.error.message), msg(r));
+  r = await as(U.dave, `select * from public.swap_volunteers('VOL-9910','VOL-9913')`);
+  ok('G-12 non-admin team leader cannot hand off their leader title by swapping with a station teammate',
+    !!r.error && r.error.code === '42501' && /choose team leaders/.test(r.error.message), msg(r));
+  const daveLead = (await SQL(`select booth, lead, role from public.volunteers where church_id=$1 and id='VOL-9910'`, [B]))[0];
+  ok('G-12 ...and the leader row is untouched', daveLead.booth === 'bp' && daveLead.lead === true && daveLead.role === 'Team leader', JSON.stringify(daveLead));
+  r = await as(U.dave, `select * from public.swap_volunteers('VOL-9913','VOL-9914')`);
+  const g12NonLeadOut = (await SQL(`select status, booth, shift, registered_on from public.volunteers where church_id=$1 and id='VOL-9913'`, [B]))[0];
+  ok('G-12 non-admin team leader can still swap two non-lead volunteers cleanly',
+    !r.error && g12NonLeadOut.booth === null && g12NonLeadOut.status === 'prospect' && g12NonLeadOut.shift === '' && g12NonLeadOut.registered_on === null,
+    msg(r) + ' ' + JSON.stringify(g12NonLeadOut));
+
+  // G-13 & G-18: save_my_pledge allows updates after sign-ups close when expo is unchanged, and my_pledge returns registered_on
+  const G13_MEM = '00000000-0000-4000-8000-0000000009b1';
+  await SQL(`insert into auth.users (id,email,raw_user_meta_data,email_confirmed_at) values ($1,'g13@example.org','{"full_name":"G13 Member"}'::jsonb,now())`, [G13_MEM]);
+  await as(G13_MEM, `select public.join_church($1,'G13 Member','')`, [B]);
+  await as(U.carol, `select public.set_member($1,'member','approved')`, [G13_MEM]);
+  const eOpen = (await as(U.carol, `select public.save_expo($1::jsonb) as id`, [JSON.stringify({
+    name: 'G13 Expo', startsOn: '2030-06-15', signupDeadline: '2030-06-10', status: 'open',
+  })])).rows[0].id;
+  const eClosed2 = (await as(U.carol, `select public.save_expo($1::jsonb) as id`, [JSON.stringify({
+    name: 'G13 Closed Other', startsOn: '2030-07-15', signupDeadline: '2020-01-01', status: 'open',
+  })])).rows[0].id;
+  const g13Vol = (await as(G13_MEM, `select public.save_my_pledge($1::jsonb) as id`, [JSON.stringify({
+    name: 'G13 Member', phone: '082 111 2222', shirt: 'M', emergency: 'Mom 082', expoId: eOpen,
+  })])).rows[0].id;
+  await SQL(`update public.expos set signup_deadline = current_date - 2 where id = $1`, [eOpen]);
+  r = await as(G13_MEM, `select public.save_my_pledge($1::jsonb) as id`, [JSON.stringify({
+    name: 'G13 Member', phone: '082 999 8888', shirt: 'L', emergency: 'Dad 083', expoId: eOpen,
+  })]);
+  let g13Row = (await SQL(`select phone, shirt, emergency, expo_id from public.volunteers where church_id=$1 and id=$2`, [B, g13Vol]))[0];
+  ok('G-13 pledged volunteer can still update phone/shirt/emergency after expo sign-up deadline passes',
+    !r.error && g13Row.phone === '082 999 8888' && g13Row.shirt === 'L' && g13Row.emergency === 'Dad 083' && g13Row.expo_id === eOpen,
+    msg(r) + ' ' + JSON.stringify(g13Row));
+  await SQL(`update public.expos set status = 'done' where id = $1`, [eOpen]);
+  r = await as(G13_MEM, `select public.save_my_pledge($1::jsonb) as id`, [JSON.stringify({
+    name: 'G13 Member', phone: '082 777 6666', shirt: 'XL', emergency: 'Sis 084', expoId: eOpen,
+  })]);
+  ok('G-13 ...and even after the expo status moves to done when expo_id is unchanged', !r.error, msg(r));
+  r = await as(G13_MEM, `select public.save_my_pledge($1::jsonb) as id`, [JSON.stringify({
+    name: 'G13 Member', phone: '082 777 6666', expoId: eClosed2,
+  })]);
+  ok('G-13 ...but switching to a different closed expo is still refused',
+    !!r.error && /closed/.test(r.error.message), msg(r));
+
+  await as(U.carol, `select * from public.place_volunteer($1,'kitchen')`, [g13Vol]);
+  r = await as(G13_MEM, `select public.my_pledge() as p`);
+  ok('G-18 my_pledge includes registered_on for a registered volunteer',
+    !r.error && r.rows[0].p && !!r.rows[0].p.registered_on, msg(r));
+
+  // G-14: deregister_my_pledge in schema.sql acquires church volunteer advisory lock and deregisters cleanly
+  const deregDef = (await SQL(`select pg_get_functiondef('public.deregister_my_pledge()'::regprocedure) as d`))[0].d;
+  ok('G-14 deregister_my_pledge in schema.sql acquires pg_advisory_xact_lock before FOR UPDATE',
+    /pg_advisory_xact_lock\(hashtext\('vol:' \|\| v_m\.church_id::text\)\)/.test(deregDef)
+    && deregDef.indexOf('pg_advisory_xact_lock') < deregDef.indexOf('for update'));
+  r = await as(G13_MEM, `select public.deregister_my_pledge()`);
+  ok('G-14 deregister_my_pledge deregisters cleanly',
+    !r.error && (await SQL(`select status, booth, registered_on from public.volunteers where church_id=$1 and id=$2`, [B, g13Vol]))[0].status === 'prospect', msg(r));
+
+  // G-15: direct INSERT into queue_entries requires status='waiting' and clears called_at/finished_at
+  r = await as(U.bob, `insert into public.queue_entries (attendee_id, station, status) values ('EXPO-991','bp','done') returning id`);
+  ok('G-15 direct INSERT into queue_entries with status=done is refused (23514)',
+    !!r.error && r.error.code === '23514', msg(r));
+  r = await as(U.bob, `insert into public.queue_entries (attendee_id, station, status) values ('EXPO-992','bp','serving') returning id`);
+  ok('G-15 direct INSERT into queue_entries with status=serving is refused (23514)',
+    !!r.error && r.error.code === '23514', msg(r));
+  r = await as(U.bob, `insert into public.queue_entries (attendee_id, station, status, called_at, finished_at) values ('EXPO-993','bp','waiting',now(),now()) returning status, called_at, finished_at`);
+  ok('G-15 direct INSERT with status=waiting succeeds and clears forged called_at/finished_at',
+    !r.error && r.rows[0].status === 'waiting' && r.rows[0].called_at === null && r.rows[0].finished_at === null, msg(r));
+
+  // G-16: save_my_pledge array LIMIT caps, regexp_replace 'g' flag, and pledge_notify body truncation
+  const G16_MEM = '00000000-0000-4000-8000-0000000009c1';
+  await SQL(`insert into auth.users (id,email,raw_user_meta_data,email_confirmed_at) values ($1,'g16@example.org','{"full_name":"G16 Member"}'::jsonb,now())`, [G16_MEM]);
+  await as(G16_MEM, `select public.join_church($1,'G16 Member','')`, [B]);
+  await as(U.carol, `select public.set_member($1,'member','approved')`, [G16_MEM]);
+  const bigArr = Array.from({ length: 30 }, (_, i) => 'station_' + String(i).padStart(2, '0'));
+  r = await as(G16_MEM, `select public.save_my_pledge($1::jsonb) as id`, [JSON.stringify({
+    name: 'G16 Oversized', phone: '082 000 1616', pledgeExpos: 'a5b',
+    pref: ['', ' ', ...bigArr], skills: bigArr, availability: bigArr,
+  })]);
+  const g16Vol = !r.error && r.rows[0].id;
+  const g16Row = g16Vol && (await SQL(`select pledge_expos, pref, skills, availability from public.volunteers where church_id=$1 and id=$2`, [B, g16Vol]))[0];
+  ok('G-16 save_my_pledge parses pledgeExpos with multiple non-digits and caps pref(2), skills(20), availability(20)',
+    !r.error && g16Row.pledge_expos === 5 && g16Row.pref.length === 2 && g16Row.skills.length === 20 && g16Row.availability.length === 20,
+    msg(r) + ' ' + JSON.stringify(g16Row));
+  r = await as(U.carol, `insert into public.volunteers (church_id,id,name,status,pref) values ($1,'VOL-9996','Direct Oversized Pref','prospect',$2) returning id`, [B, bigArr]);
+  const g16Note = (await SQL(`select length(body)::int len from public.notifications where church_id=$1 and kind='pledge' and title='New pledge: Direct Oversized Pref' limit 1`, [B]))[0];
+  ok('G-16 pledge_notify truncates body to <= 300 chars even on direct insert with 30 pref items',
+    !r.error && g16Note && g16Note.len <= 300, msg(r) + ' ' + JSON.stringify(g16Note));
+
+  // G-17: my_followups exposes only visitors who opted in (interests.optin = true)
+  await as(U.carol, `select public.set_followup($1, true)`, [G13_MEM]);
+  await SQL(`insert into public.attendees (church_id,id,name,phone,email,interests) values
+    ($1,'EXPO-771','No Optin','082 000 0771','no@example.org',jsonb_build_object('followUp',$2::text,'optin',false)),
+    ($1,'EXPO-772','Yes Optin','082 000 0772','yes@example.org',jsonb_build_object('followUp',$2::text,'optin',true)),
+    ($1,'EXPO-773','Missing Optin','082 000 0773','miss@example.org',jsonb_build_object('followUp',$2::text))`, [B, G13_MEM]);
+  r = await as(G13_MEM, `select id, name from public.my_followups()`);
+  ok('G-17 my_followups returns only visitors with interests.optin = true',
+    !r.error && r.rows.length === 1 && r.rows[0].id === 'EXPO-772', msg(r));
+
+  // Migration idempotency: 20261201_audit_fixes.sql runs twice cleanly on top of schema.sql
+  const migSql = fs.readFileSync(path.join(PROJ, 'supabase', 'migrations', '20261201_audit_fixes.sql'), 'utf8');
+  let migErr = null;
+  try { await db.exec(migSql); await db.exec(migSql); } catch (e) { migErr = e; }
+  const migListed = (await SQL(`select version from public.schema_migrations where version='20261201_audit_fixes'`));
+  ok('20261201_audit_fixes.sql applies twice cleanly on top of schema.sql and records version',
+    !migErr && migListed.length === 1, migErr && migErr.message);
+
   console.log(`\nRESULT: ${pass} passed, ${fail} failed`);
   if (fail) process.exit(1);
   process.exit(0);
