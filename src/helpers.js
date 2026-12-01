@@ -173,8 +173,8 @@ export function simBP(a){
  const {kitchen,walk,hydro}=state.sim,s=a.s;
  const baseS=s.sys??130,baseD=s.dia??85;
  const wS=Math.min(8,Math.round(walk*0.2)),wD=Math.min(5,Math.round(walk*0.1333));
- const sys=clamp(baseS-DROPS.kSys[kitchen]-wS-DROPS.hSys[hydro],90,220);
- const dia=clamp(baseD-DROPS.kDia[kitchen]-wD-DROPS.hDia[hydro],55,140);
+ const sys=clamp(baseS-DROPS.kSys[kitchen]-wS-DROPS.hSys[hydro],Math.min(baseS,90),Math.max(baseS,220));
+ const dia=clamp(baseD-DROPS.kDia[kitchen]-wD-DROPS.hDia[hydro],Math.min(baseD,55),Math.max(baseD,140));
  return {sys,dia,dS:baseS-sys,dD:baseD-dia};
 }
 /* The 90-day goal: today's readings moved by the plan sliders, scored by the same engine, cap and floor as today.
@@ -221,6 +221,6 @@ function tween(el,from,to,dec,suffix){
 export function tweenGoal(to){
  const from=(state._goal==null?to:state._goal);
  state._goal=to;
- tween(document.getElementById('scoreGoal'),from,to,1,' yrs');
+ tween(document.getElementById('scoreGoal'),from,to,1,'');
  tween(document.getElementById('simAge'),from,to,1,' yrs');
 }

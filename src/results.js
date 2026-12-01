@@ -31,22 +31,23 @@ function yearsHTML(byYears,row){
 /* at least one measured value (height, a prayer note or the illness list alone are not readings) */
 const anyReading=a=>Object.keys((a&&a.s)||{}).some(k=>a.s[k]!=null);
 function workOnHTML(a,needs){
- return needs.length?`<div class="mt-2.5 space-y-1.5">${needs.map((n,i)=>`<div class="flex items-start gap-2.5 rounded-[16px] px-3 py-2 ${i?'bg-white/50':'bg-white/85 ring-1 ring-brand-400/25'}">
+ const danger=redFlag(a)?`<p class="mt-1 text-[11.5px] font-bold leading-snug text-rose-700">A reading is in the danger range. The team attends to you now, before any plan.</p>`:'';
+ if(needs.length)return `${danger}<div class="mt-2.5 space-y-1.5">${needs.map((n,i)=>`<div class="flex items-start gap-2.5 rounded-[16px] px-3 py-2 ${i?'bg-white/50':'bg-white/85 ring-1 ring-brand-400/25'}">
       <span class="chip ${n.sev>=3?'chip-flag':'chip-watch'} mt-0.5 flex-none">${PROTOCOLS[n.k].tag}</span>
       <span class="text-[11px] leading-snug text-[#33504f]">${esc(problemOf(a,n.k))}</span></div>`).join('')}</div>
-    <p class="mt-2.5 text-[11px] leading-snug text-[#5c747a]">Next, the Plan turns <b class="text-[#123033]">${PROTOCOLS[needs[0].k].tag.toLowerCase()}</b> into 3 clear actions.</p>`
-  /* a danger reading the plans do not cover (a low sugar, or a top blood-pressure number alone) is never "all clear" (E-1) */
-  :redFlag(a)?`<p class="mt-1 text-[11.5px] font-bold leading-snug text-rose-700">A reading is in the danger range. The team attends to you now, before any plan.</p>`
-  /* nothing measured yet is not "all clear" either (E-2) */
-  :!anyReading(a)?`<p class="mt-1 text-[11.5px] leading-snug text-[#3d5c5e]">No readings yet. Do the checks first, then this shows what to work on.</p>`
-  :`<p class="mt-1 text-[11.5px] leading-snug text-[#3d5c5e]">No numbers need attention today ✓ The Plan shows habits that keep them that way.</p>`;
+    <p class="mt-2.5 text-[11px] leading-snug text-[#5c747a]">Next, the Plan turns <b class="text-[#123033]">${PROTOCOLS[needs[0].k].tag.toLowerCase()}</b> into 3 clear actions.</p>`;
+ /* a danger reading the plans do not cover (a low sugar, or a top blood-pressure number alone) is never "all clear" (E-1) */
+ if(danger)return danger;
+ /* nothing measured yet is not "all clear" either (E-2) */
+ if(!anyReading(a))return `<p class="mt-1 text-[11.5px] leading-snug text-[#3d5c5e]">No readings yet. Do the checks first, then this shows what to work on.</p>`;
+ return `<p class="mt-1 text-[11.5px] leading-snug text-[#3d5c5e]">No numbers need attention today ✓ The Plan shows habits that keep them that way.</p>`;
 }
 /* the one line a screen shows instead of numbers whose readings were deleted after the grace period */
 const goneNote=cls=>`<p class="${cls}">Readings were deleted ${GRACE_DAYS} days after the visit. They were given on the printed card or by WhatsApp on the day.</p>`;
 /* Results, Plan, Food and Care views. Split from the original single-file app; bundled back into one file by tools/build.js. */
 /* ================= VIEW: RESULTS ================= */
 export function viewResults(){
- const raw=A(),a=withoutOldReadings(raw),gone=visitIsOld(raw),ha=healthAge(a),{sys,dia}=simBP(a),proj=projection(a),pk=autoProtocol(a),first=esc(firstName(a.name));
+ const raw=A(),a=withoutOldReadings(raw),gone=visitIsOld(raw),ha=healthAge(a),{sys,dia,dS,dD}=simBP(a),proj=projection(a),pk=autoProtocol(a),first=esc(firstName(a.name));
  const tile=(l,v,sub,cls,id)=>`<div class="rounded-[18px] border px-2 py-3 text-center ${cls}">
   <div class="text-[10px] font-bold opacity-65">${l}</div>
   <div class="display mt-1.5 text-xl leading-none font-extrabold" ${id?`id="${esc(id)}"`:''}>${v}</div>
@@ -57,10 +58,10 @@ export function viewResults(){
   <div class="bar-track mt-1.5"><div id="${esc(id)}" class="bar-fill" style="width:${clamp(now/base*100,30,100)}%"></div></div></div>`;
  /* biggest first: the counsellor talks about the top three */
  const byYears=[...ha.f].sort((x,y)=>y[2]-x[2]);
- const row=([n,val,y])=>`<div class="flex items-center justify-between rounded-[14px] px-3 py-2 ${y>0.05?'bg-rose-50/70':'bg-white/50'}">
+ const row=([n,val,y])=>`<div class="flex items-center justify-between rounded-[14px] px-3 py-2 ${y>0.05?'bg-rose-50/70':y<-0.05?'bg-brand-50/70':'bg-white/50'}">
     <span class="text-[12px] font-semibold text-[#33504f]">${n}</span>
     <span class="flex items-center gap-2"><span class="mono text-[10px] text-[#6b8187]">${val}</span>
-    <span class="mono w-11 text-right text-[11px] font-bold ${y>0.05?'text-rose-600':'text-[#6b8187]'}">${y>0.05?'+'+fmt1(y):'±0.0'}</span></span></div>`;
+    <span class="mono w-11 text-right text-[11px] font-bold ${y>0.05?'text-rose-600':y<-0.05?'text-brand-700':'text-[#6b8187]'}">${y>0.05?'+'+fmt1(y):y<-0.05?fmt1(y):'±0.0'}</span></span></div>`;
  const needs=planNeeds(a);
  return `<section class="stagger space-y-3.5">
 
@@ -96,7 +97,7 @@ export function viewResults(){
       <div class="mono mt-1 text-xl font-bold text-[#0f2a2c]"><span id="simNow">${a.s.sys??130}/${a.s.dia??85}</span>
         <span class="text-[#b3c2c5]">→</span> <span id="simNew" class="text-brand-700">${sys}/${dia}</span></div></div>
      <div class="text-right">${(()=>{const c=cat('bp',{sys,dia});return `<span id="simCat" class="${chipClass(c[0])}">${c[1]}</span>`})()}
-      <div id="simDrop" class="mono mt-1.5 text-[11px] font-bold text-brand-700">−${simBP(a).dS} / −${simBP(a).dD} mmHg</div></div>
+      <div id="simDrop" class="mono mt-1.5 text-[11px] font-bold text-brand-700">−${dS} / −${dD} mmHg</div></div>
     </div>
     <div class="mt-4 space-y-3">
      ${bar('simSysBar','simSysLbl','Systolic (target < 120)',a.s.sys??130,sys)}
@@ -125,7 +126,7 @@ export function viewMetric(key){
  const raw=A(),a=withoutOldReadings(raw),gone=visitIsOld(raw),b=bmi(a);
  const k=['bp','sugar','bmi'].includes(key)?key:'bp';
  const label={bp:'Blood pressure',sugar:'Blood sugar',bmi:'Body BMI'}[k];
- const range={bp:'Healthy is under 120/80 mmHg.',sugar:'The healthy range for a random reading is 4–8 mmol/L.',bmi:'Healthy BMI is 18.5–25.'}[k];
+ const range={bp:'Healthy is under 120/80 mmHg (normal up to 129/84; elevated from 130/85).',sugar:'The healthy range for a random reading is 4–8 mmol/L.',bmi:'Healthy BMI is 18.5–25.'}[k];
  const empty={bp:'No blood pressure recorded yet.',sugar:'No blood sugar recorded yet.',bmi:'No body BMI recorded yet.'}[k];
  let value='',c=[null,'—'],entry=[],line='';
  if(k==='bp'){
@@ -134,12 +135,14 @@ export function viewMetric(key){
   entry=[['Top (systolic)',a.s.sys==null?'—':`${a.s.sys} mmHg`],['Bottom (diastolic)',a.s.dia==null?'—':`${a.s.dia} mmHg`]];
   line=c[0]==='flag'?'Emergency: the health team attends to you first, before anything else today.'
    :c[0]==='watch'?'Have it checked again in 3 weeks, cut down on salt and walk every day.'
-   :c[0]==='ok'?'Keep it there with less salt, daily walks and plenty of vegetables.':'';
+   :c[0]==='ok'?(a.s.sys>=120||a.s.dia>=80?'In the normal range, just above the 120/80 ideal — less salt, daily walks and plenty of vegetables help keep it down.'
+    :'Keep it there with less salt, daily walks and plenty of vegetables.'):'';
  }else if(k==='sugar'){
   if(a.s.sugar!=null)value=`${a.s.sugar} mmol/L`;
   c=cat('sugar',a.s.sugar);
   entry=[['Reading',a.s.sugar==null?'—':`${a.s.sugar} mmol/L`]];
-  line=c[0]==='flag'?'Emergency: the health team attends to you first, before anything else today.'
+  line=a.s.sugar!=null&&a.s.sugar<4?'Low blood sugar: give a sweet drink or fruit now. Emergency: attend to them quickly and stay with them until it is back up.'
+   :c[0]==='flag'?'Emergency: the health team attends to you first, before anything else today.'
    :c[0]==='watch'?'Cut out sugar and sweet drinks, and have it checked again in 3 weeks.'
    :c[0]==='ok'?'Keep it in range: no sugar or sweet drinks, and a walk every day.':'';
  }else{
@@ -253,7 +256,7 @@ const BP_WORDS={'stage 2 high blood pressure':'very high (stage 2)','stage 1 hig
 function bodyLines(a){
  const s=a.s,out=[],b=bmi(a);
  if(heavy(a))out.push(`BMI ${fmt1(b)}: ${cat('bmi',b)[1].toLowerCase()}. Healthy is 18.5–25.`);
- if(cholUp(a))out.push(`Cholesterol ${s.chol} mmol/L: ${cat('chol',s.chol)[1].toLowerCase()}. Good is under 5.2.`);
+ if(cholUp(a))out.push(`Cholesterol ${s.chol} mmol/L: ${cat('chol',s.chol)[1].toLowerCase()}. Good is under 5.0.`);
  const wc=cat('waist',{v:s.waist,sex:a.sex});
  if(wc[0]&&wc[0]!=='ok')out.push(`Waist ${s.waist} cm: ${wc[1].toLowerCase()}. Healthy is under ${SEX_RANGE.waist[a.sex][0]}.`);
  const r=SEX_RANGE.fat[a.sex];
@@ -267,14 +270,19 @@ function waterLine(a){
  return '';
 }
 const PROBLEM_LINE={
- bp:a=>a.s.sys&&a.s.dia?`Blood pressure ${a.s.sys}/${a.s.dia}: ${BP_WORDS[bpStage(a.s.sys,a.s.dia)]}. Healthy is under 120/80.`:'',
+ bp:a=>{if(!a.s.sys||!a.s.dia)return '';
+  const b=cat('bp',{sys:a.s.sys,dia:a.s.dia});
+  const w=b[0]==='ok'?(a.s.sys>=120||a.s.dia>=80?'normal (just above the 120/80 ideal)':'normal'):BP_WORDS[bpStage(a.s.sys,a.s.dia)];
+  return `Blood pressure ${a.s.sys}/${a.s.dia}: ${w}. Healthy is under 120/80.`;},
  sugar:a=>a.s.sugar!=null?`Blood sugar ${a.s.sugar} mmol/L: ${cat('sugar',a.s.sugar)[1].toLowerCase()}. The healthy range for a random reading is 4–8.`:'',
  bmi:bodyLines,
- sleep:a=>a.s.sleep!=null&&a.s.sleep<7?`Sleep ${a.s.sleep} hours a night: too little. Most adults need 7–8.`:'',
+ sleep:a=>a.s.sleep!=null&&a.s.sleep<7?`Sleep ${a.s.sleep} hours a night: too little. Most adults need 7–8.`
+  :a.s.sleep!=null&&a.s.sleep>9?`Sleep ${a.s.sleep} hours a night: longer than usual (7–9 is typical).`:'',
  mind:a=>a.interests&&a.interests.stress?'You asked for help with stress and worry.':'',
  thin:a=>bmi(a)!=null&&bmi(a)<18.5?`BMI ${fmt1(bmi(a))}: underweight. Healthy is 18.5–25.`:'',
  veg:a=>a.s.veg!=null&&a.s.veg<5?`Fruit and vegetables: ${countOf(a.s.veg,'serving','servings')} a day. The goal is 5 or more.`:'',
- move:a=>a.s.walk!=null&&a.s.walk<30?`Exercise: ${countOf(a.s.walk,'minute','minutes')} a day. The goal is 30.`:'',
+ move:a=>a.s.walk!=null&&a.s.walk<30?`Exercise: ${countOf(a.s.walk,'minute','minutes')} a day. The goal is 30.`
+  :a.s.walk==null&&a.s.exFreq>=2&&SURVEY[0].a[a.s.exFreq-1]?`Aerobic exercise: ${SURVEY[0].a[a.s.exFreq-1].toLowerCase()}. The goal is 5 or more times a week.`:'',
  water:waterLine,
 };
 /* an area that is not this visitor's problem still gets a reason to read it */
@@ -473,7 +481,7 @@ function foodDetail(f,plan){
    :'<div class="fd-why"><span>No reason is recorded for this food yet. A reviewer should add one.</span></div>'}
   ${cares.map(c=>`<div class="fd-care">⚠ ${esc(c)}</div>`).join('')}
   <div class="fd-money"><b>How much:</b> ${amount.toLowerCase().startsWith(f.dose.toLowerCase())?esc(amount):esc(f.dose)+(amount!==f.dose?` (priced as ${esc(amount)})`:'')}.<br>
-   <b>Store price:</b> ${shelfOf(f)!=null?`about R${shelfOf(f).toFixed(2)} for ${esc(amount)}, at the typical (median) price`:esc(f.store)}.<br>
+   <b>Serving cost:</b> ${f.daily?`about R${f.daily.toFixed(2)} a day for ${esc(amount)}, at the typical (median) store price`:esc(f.store)}.<br>
    ${parts.length?`<b>Where the price comes from:</b> ${parts.map(p=>`${p.label?esc(p.label)+': ':''}median R${p.med.toFixed(2)} ${esc(p.unit)} from ${p.n} store price${p.n>1?'s':''}`).join('; ')} at ${esc(stores.join(', '))}.`
     :`<b>Where the price comes from:</b> ${esc(f.store)}.`}
    ${P&&P.note?`<br><b>Note:</b> ${esc(P.note)}.`:''}</div>`;
@@ -629,10 +637,10 @@ export function followUpRows(mode){
  /* a number as the passport shows it, '' for nothing; kept as text so a badge like 007 keeps its zeros */
  const n=v=>v==null||v===''||(typeof v==='number'&&!isFinite(v))?'':typeof v==='number'?disp(v):String(v);
  const yn=v=>v===1?'Yes':v===0?'No':'';
- const flag=c=>c&&c[1]&&c[0]!=='ok'?`${c[0]==='flag'?'FLAG':'Watch'}: ${c[1]}`:c&&c[1]?'In range':'';
+ const flag=c=>!c||!c[0]?'':c[0]==='ok'?'In range':`${c[0]==='flag'?'FLAG':'Watch'}: ${c[1]}`;
  const ticked=(a,set)=>Object.keys(set).filter(k=>a.interests[k]).map(k=>set[k]).join('; ');
  const head=['Badge',...(min?[]:['Name','Phone','Email']),'Age','Sex','Height (cm)','Weight (kg)','Waist (cm)',...(min?[]:['Body fat %','Body water %','PEF (L/min)','Recovery pulse (bpm)']),'BMI (kg/m²)','BMI flag',
-  'BP systolic (mmHg)','BP diastolic (mmHg)','BP flag','BP medication','Blood sugar (mmol/L)','Sugar flag','Cholesterol (mmol/L)','Cholesterol flag',
+  'BP systolic (mmHg)','BP diastolic (mmHg)','BP flag',...(min?[]:['BP medication']),'Blood sugar (mmol/L)','Sugar flag','Cholesterol (mmol/L)','Cholesterol flag',
   'Fruit & veg (servings/day)','Exercise (min/day)','Water (glasses/day)','Sleep (hours/night)','Checks done (of 8)',
   ...(min?[]:['Pregnant','Major operations','Chronic illnesses',...SURVEY.map(x=>x.q),'Also talk about','Interests','Seminars','Heard via']),
   'Health age','Flags',...(min?[]:['Prayer request']),
@@ -647,7 +655,7 @@ export function followUpRows(mode){
   const fl=[['BP',cb],['Sugar',cs],['Cholesterol',cc],['BMI',cm]].filter(([,c])=>c&&(c[0]==='flag'||c[0]==='watch')).map(([l,c])=>`${l}: ${c[1]}`).join('; ');
   const done=doneCount(a);
   rows.push([a.id,...(min?[]:[a.name||'',ok&&ph||'',ok&&a.email||'']),n(a.age),a.sex||'',n(a.heightCm),n(s.weight),n(s.waist),...(min?[]:[n(s.fat),n(s.tbw),n(s.pef),n(s.pulseRec)]),b?fmt1(b):'',flag(cm),
-   n(s.sys),n(s.dia),flag(cb),yn(s.bpMed),n(s.sugar),flag(cs),n(s.chol),flag(cc),n(s.veg),n(s.walk),n(s.water),n(s.sleep),String(done),
+   n(s.sys),n(s.dia),flag(cb),...(min?[]:[yn(s.bpMed)]),n(s.sugar),flag(cs),n(s.chol),flag(cc),n(s.veg),n(s.walk),n(s.water),n(s.sleep),String(done),
    ...(min?[]:[yn(s.preg),yn(s.ops),s.chronic===1?'Yes'+(a.chronicList?': '+a.chronicList:''):yn(s.chronic),
     ...SURVEY.map(x=>s[x.k]?x.a[s[x.k]-1]:''),careNotes(a).join(' '),ticked(a,INT),ticked(a,SEMINARS),ticked(a,HEARD)]),
    ha.health!=null&&isFinite(ha.health)?fmt1(ha.health):a.age!=null&&a.age<18?'under 18':'incomplete',fl,...(min?[]:[a.prayer?'Yes (see prayer list)':'No']),
@@ -695,7 +703,7 @@ function zipStore(files){
  const te=new TextEncoder(),parts=[],cen=[];
  const u16=v=>[v&255,(v>>8)&255],u32=v=>[v&255,(v>>8)&255,(v>>16)&255,(v>>>24)&255];
  /* version 2.0, UTF-8 names, stored, fixed 1980-01-01 time */
- const common=c=>[...u16(20),0,8,0,0,0,0,0,33,...u32(c)];
+ const common=c=>[...u16(20),0,8,0,0,0,0,...u16(33),...u32(c)];
  let off=0;
  for(const [name,txt] of files){
   const nb=te.encode(name),d=te.encode(txt),c=crc32(d);

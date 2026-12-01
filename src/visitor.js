@@ -23,7 +23,7 @@ import { QUEUE_OF_READING, queueConfirmGaps, queueFinishVisit, queueFlowStart, q
 function defaultStep(a){return a.done?'send':doneCount(a)<8?'screen':'results';}
 export function goVisit(){
  if(!attendees.length){switchTab('screen');return;}
- const a=A();switchTab(state.stepFor===a.id&&JOURNEY.includes(state.step)?state.step:defaultStep(a));
+ const a=withoutOldReadings(A());switchTab(state.stepFor===a.id&&JOURNEY.includes(state.step)?state.step:defaultStep(a));
 }
 export function journeyTop(){
  const a=withoutOldReadings(A()),i=JOURNEY.indexOf(state.tab),d=doneCount(a);
@@ -67,8 +67,8 @@ export function journeyBottom(){
    question names what is recorded and what is still blank rather than asking a generic "are you sure" (D-02,
    D-09). Confirming writes interests.submittedOn, the one marker that says the visit's readings were submitted;
    after that the question is not asked again and every value stays editable (D-08). */
-function resultsBody(a){
- const have=[];
+function resultsBody(raw){
+ const a=withoutOldReadings(raw),have=[];
  if(a.s.sys!=null||a.s.dia!=null)have.push(`Blood pressure ${a.s.sys??'—'}/${a.s.dia??'—'}`);
  if(a.s.sugar!=null)have.push(`Blood sugar ${a.s.sugar} mmol/L`);
  if(bmi(a)!=null)have.push(`Body BMI ${fmt1(bmi(a))}`);
@@ -83,8 +83,8 @@ function resultsBody(a){
 export async function confirmResults(){
  const a=A();
  if(!attendees.some(x=>x.id===a.id)){switchTab('screen');return;}
- /* one confirmation per visit: a confirmed visit goes straight on, so coming back later does not nag */
- if(a.interests&&a.interests.submittedOn){switchTab('results');return;}
+ /* one confirmation per visit: a confirmed or past-grace visit goes straight on */
+ if(visitIsOld(a)||(a.interests&&a.interests.submittedOn)){switchTab('results');return;}
  const yes=await confirmAsk({title:'Are you sure about these results?',body:resultsBody(a),
   label:'Yes, that is right',cancelLabel:'Edit'});
  if(!yes)return;                       /* Edit: stay on Check, every value untouched */
@@ -144,10 +144,10 @@ export function viewNoVisitor(){
   <button data-action="registerNew" class="btn btn-primary mt-3 w-full py-2.5 text-xs">Register a visitor →</button>
  </div></section>`;
 }
-export function switchTab(t){
+export function switchTab(t,noQueue=false){
  if(window.NSMem)window.NSMem.release('tab');                 /* timers that belong to the screen being left */
  /* opening Results, Plan or Send home finishes the check stations still serving this visitor (queue.js qLeaveServing) */
- if((t==='results'||t==='plan'||t==='send')&&state.activeId)qLeaveServing(state.activeId,t);
+ if(!noQueue&&(t==='results'||t==='plan'||t==='send')&&state.activeId)qLeaveServing(state.activeId,t);
  if(JOURNEY.includes(t)){state.step=t;state.stepFor=state.activeId;}
  if(state.food)state.food.open=false;   /* tapping a tab (even Plan) leaves the Food screen — at the tap */
  if(t!=='screen'){state.metric='';state.metricFor='';}   /* the metric drill-down lives inside Check */
@@ -273,7 +273,7 @@ export function viewHome(){
    ${cloud.user?`<div id="homeHealth">${homeHealthHTML()}</div>`:''}
    <div class="hx-sheet-meta"><strong>Screening Spectrum</strong><span>VN: ${attendees.length} Active · 4 Steps</span></div>
    ${spectrumHTML(spec)}
-   ${attendees.length>LIST_CAP?`<input id="vq" type="search" placeholder="Search ${attendees.length} visitors by name, badge or phone" value="${esc(state.vq||'')}"
+   ${attendees.length>LIST_CAP||String(state.vq||'').trim()?`<input id="vq" type="search" placeholder="Search ${attendees.length} visitors by name, badge or phone" value="${esc(state.vq||'')}"
      data-on-input="visitors-filter" class="field mb-2" autocomplete="off">`:''}
    <div id="visitorList">${visitorListHTML(state.vq)}</div>
    <div class="hx-sheet-actions">
@@ -328,10 +328,11 @@ function visitorsFind(query){
  const recent=attendees.slice(-LIST_CAP).reverse(),act=attendees.find(a=>a.id===state.activeId);
  return act&&!recent.includes(act)?[act,...recent.slice(0,LIST_CAP-1)]:recent;
 }
-function visitorRowHTML(x){
+function visitorRowHTML(raw){
+ const x=withoutOldReadings(raw);
  const act=x.id===state.activeId,d=doneCount(x);
- const cbp=cat('bp',{sys:x.s.sys,dia:x.s.dia}),csg=cat('sugar',x.s.sugar);
- const dot=redFlag(x)?'#dc3522':(cbp[0]==='watch'||csg[0]==='watch')?'#d97706':'#22c55e';
+ const cbp=cat('bp',{sys:x.s.sys,dia:x.s.dia}),csg=cat('sugar',x.s.sugar),cbm=cat('bmi',bmi(x));
+ const dot=(redFlag(x)||cbp[0]==='flag'||csg[0]==='flag'||cbm[0]==='flag')?'#dc3522':(cbp[0]==='watch'||csg[0]==='watch'||cbm[0]==='watch')?'#d97706':'#22c55e';
  const line=`BP ${x.s.sys??'—'}/${x.s.dia??'—'} · ${cbp[1]}`;
  const n=JOURNEY.indexOf(defaultStep(x))+1;
  /* Remove sits beside the row, not inside it (a button in a button is not valid): church admins and team leaders when signed in,
@@ -347,7 +348,7 @@ function visitorListHTML(query){
  if(!rows.length)return `<p class="px-1 py-3 text-center text-[11px] text-[#6b8187]">${q?'Nobody matches “'+esc(q)+'”.':'No visitors yet.'}</p>${q?'<button data-action="vq-clear" class="btn btn-glass mx-auto block px-4 py-2 text-[11px]">Clear search</button>':''}`;
  const more=(q?0:attendees.length-rows.length);
  const capped=q&&rows.length>=LIST_CAP;   /* search hit the cap: say how to narrow (V8b) */
- return rows.map(visitorRowHTML).join('')+(capped?`<p class="px-1 pt-2 text-center text-[10px] font-semibold text-[#6b8187]">First ${LIST_CAP} matches: type more of the name or phone.</p>`:(more>0?`<p class="px-1 pt-2 text-center text-[10px] font-semibold text-[#6b8187]">Latest ${rows.length} of ${attendees.length} — search to find anyone else.</p>`:''));
+ return rows.map(visitorRowHTML).join('')+(capped?`<p class="px-1 pt-2 text-center text-[10px] font-semibold text-[#6b8187]">First ${LIST_CAP} matches: type more of the name or phone.</p>`:(more>0?`<p class="px-1 pt-2 text-center text-[10px] font-semibold text-[#6b8187]">Latest ${rows.length} of ${attendees.length} — search to find anyone else.</p>`:''))+(q?'<button data-action="vq-clear" class="btn btn-glass mx-auto mt-2 block px-4 py-2 text-[11px]">Clear search</button>':'');
 }
 export function filterVisitors(v){state.vq=v;const el=$('#visitorList');if(el)el.innerHTML=visitorListHTML(v);}
 /* the one-tap way out of a search that matched nobody */
@@ -525,7 +526,12 @@ export function resetDemo(){
  if(window.NSMem)window.NSMem.bump('reset');             /* drop every cached screen and search */
  seedDemo();
  queue.length=0;qDemoClear();seedDemoQueue();          /* the practice queue starts again too */
- state.sugFor=null;state._goal=null;render();toast('Demo data reset — storage cleared');
+ state.sugFor=null;state.sugVal=null;state._goal=null;
+ state.vq='';state.step='';state.stepFor='';state.tf=null;
+ state.regOpen=false;state.newVisitOf=null;state.careMore=null;
+ state.customEdit=false;state.customDraft=null;state.metric='';state.metricFor='';
+ if(state.food)state.food.open=false;
+ render();toast('Demo data reset — storage cleared');
 }
 /* The button asks first; resetDemo itself stays synchronous because the smoke harness calls it directly and
    cannot answer a dialog. Same split as confirmAsk: the question belongs to the action, not the domain. */
@@ -562,7 +568,7 @@ const TF_Q = {
  bp: [
   'What is the blood pressure?',
   'Top (systolic) and bottom (diastolic) number, in mmHg. Then tap Yes or No for BP medication.',
-  'Healthy is under 120/80 mmHg.'
+  'Healthy is under 120/80 mmHg (normal up to 129/84; elevated from 130/85).'
  ],
  sugar: [
   'What is the blood sugar?',
@@ -628,7 +634,7 @@ function tfSummary(a) {
        dia: a.s.dia
       })
     : chipOf(a, k);
-  const v = k === 'bp' ? (tfDone(a, k) ? `${a.s.sys}/${a.s.dia}` : 'Not done') : a.s[k] != null ? disp(a.s[k]) : 'Not done';
+  const v = k === 'bp' ? (a.s.sys != null || a.s.dia != null ? `${a.s.sys ?? '—'}/${a.s.dia ?? '—'}` : 'Not done') : a.s[k] != null ? disp(a.s[k]) : 'Not done';
   return `<button type="button" class="tf-sum-row" data-action="tfGo" data-args="${j}" aria-label="Check ${j + 1}, ${tfLabel(k)}: ${v}. Tap to change"><span class="tf-sum-n" aria-hidden="true">${j + 1}</span><span class="tf-sum-l">${tfLabel(k)}</span><span class="tf-sum-v">${v}</span><span class="${chipClass(c[0])}">${c[1]}</span></button>`;
  }).join('');
  return `<div id="tfQ" class="glass tf-in p-4"><h2 id="tfTitle" class="tf-title" tabindex="-1">${doneCount(a)} of 8 checks recorded</h2><p class="tf-hint">Tap a check to change it.</p><div class="tf-sum">${rows}</div><button type="button" class="btn btn-primary tf-btn mt-3 w-full" data-action="tfMode" data-args="all">Rest of the paper record (all checks on one screen) \u2192</button></div>${followUpCard(a)}`;
@@ -697,9 +703,10 @@ function tfBlocked() {
  if (!q || !a) {
   return false;
  }
- for (const el of /** @type {NodeListOf<HTMLInputElement>} */ (q.querySelectorAll('.step-input'))) {
+ for (const el of /** @type {NodeListOf<HTMLInputElement>} */ (q.querySelectorAll('.step-input, #in-height'))) {
   const k = el.id.slice(3);
-  if (el.classList.contains('is-bad') || (el.value.trim() !== '' && a.s[k] == null)) {
+  const stored = k === 'height' ? a.heightCm : a.s[k];
+  if (el.classList.contains('is-bad') || (el.value.trim() !== '' && stored == null)) {
    el.focus();
    return true;
   }
@@ -956,6 +963,9 @@ function readingWarn(k,msg,fix){
  if(inp){inp.classList.toggle('is-bad',!!msg);inp.setAttribute('aria-invalid',msg?'true':'false');}
  if(!el)return;
  el.hidden=!msg;el.dataset.cross='';
+ const sig=msg?msg+'\0'+(fix==null?'':String(fix)):'';
+ if(el.dataset.warnSig===sig)return;
+ el.dataset.warnSig=sig;
  el.innerHTML=msg?esc(msg)+(fix!=null?` <button type="button" class="st-fix" data-action="reading-apply" data-args="${esc(k)}" data-fix="${esc(fix)}">Use ${disp(fix)}</button>`:''):'';
 }
 /* while typing: save only a complete, possible value; a half-typed "14" (on the way to 140) is simply not saved yet */
@@ -994,7 +1004,7 @@ export function onStationCommit(id,k,el,min,max,step){
   a.s[k]=null;readingWarn(k,'');
   if(old!=null)toastUndo(`${readingName(k)}: ${disp(old)} cleared`,()=>{
    if(a.s[k]!=null)return;                                  /* a new reading was typed since: keep it */
-   a.s[k]=old;persist();renderMain();
+   a.s[k]=old;persist();renderMain();renderNav();
   });
  }
  else if(isNaN(v)){a.s[k]=old;readingWarn(k,`“${raw}” is not a number. Type digits only, for example ${disp(step<1?5.5:120)}.${kept}`);}
