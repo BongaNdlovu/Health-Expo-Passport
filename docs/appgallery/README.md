@@ -55,7 +55,7 @@ Privacy comes first. Nothing is recorded without consent, readings are deleted s
 Try it in Practice mode with demo visitors, no account needed. Church teams sign in to share records between their desks.
 ```
 
-**Privacy policy URL:** `https://health-expo-passport.ndlovufanelesibonge8.workers.dev/privacy.html`
+**Privacy policy URL:** `https://health-expo-passport.ndlovufanelesibonge8.workers.dev/privacy`
 (Huawei requires a reachable privacy policy for apps that collect user data.)
 
 **Support email:** `healthexpopassport@gmail.com` (the address already on the landing page).
