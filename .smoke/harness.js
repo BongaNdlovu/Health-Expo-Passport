@@ -6635,7 +6635,9 @@ function makeServer() {
       registerLocal('Race Insert', 'EXPO-330');
       const local = g.attendees.find(a => a.id === 'EXPO-330');
       srv.tables.attendees.set('EXPO-330', { ...g.attToRow(local), created_at: '2020-05-05T00:00:00Z', updated_at: '2020-05-06T00:00:00Z' });
-      await signIn(); await sleep(120);
+      await signIn();
+      /* wait for the upload to settle, not a fixed 120 ms: a busy machine failed this once (release of 2026-12-02) */
+      for (let i = 0; i < 80 && (C.synced.att['EXPO-330'] === undefined || C.busy); i++) await sleep(25);
       ok('TST-E4 a lost first insert response keeps the visitor id and adopts the server row',
         g.attendees.some(a => a.id === 'EXPO-330') && C.synced.att['EXPO-330'] !== undefined
           && !srv.tables.attendees.has('EXPO-331') && !g.attendees.some(a => a.id === 'EXPO-331'),
