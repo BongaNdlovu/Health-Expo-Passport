@@ -6977,11 +6977,28 @@ function makeServer() {
       clearInterval(id); }
     { device(); await signIn();
       const vis = docHandlers.visibilitychange || [];
-      document.hidden = false; for (const f of vis) f(); for (const f of vis) f();   /* the second return is inside 15 s: its redraw is skipped */
-      await sleep(300); g.state.tab = 'home'; $main.innerHTML = 'STALE-U8';
-      for (const f of (winHandlers.focusout || [])) f({});
-      for (let i = 0; i < 40 && $main.innerHTML === 'STALE-U8'; i++) await sleep(50);   /* the redraw waits 250 ms; a busy machine needs longer */
-      ok('TST-U8 a redraw skipped by the 15 s throttle is finished on focusout (M12: fired, not grepped)', $main.innerHTML !== 'STALE-U8', $main.innerHTML.slice(0, 60)); }
+      /* This used to pass or fail by timing (CI failed it twice on 2026-12-02). The 15 s test above leaves main.js's
+         lastBack 16 s in the future, so on a fast machine this check ran inside the throttle and no sync started at all.
+         Now the clock is moved well past it: the first return really starts a sync, and the second (same instant) is
+         throttled and owes a redraw. The poll timer is held off (offline) so nothing else syncs meanwhile. */
+      const realNow = Date.now, wasOnline = sandbox.navigator.onLine;
+      Date.now = () => realNow() + 120000;
+      try {
+        document.hidden = false; for (const f of vis) f(); for (const f of vis) f();   /* the second return is inside 15 s: its redraw is skipped */
+        sandbox.navigator.onLine = false;
+        /* the sync the first return started (and any re-run it queued) finishes first: it began before the skipped
+           return, so it must not settle that return's redraw */
+        const settled = () => !C.busy && !C.again && !C.againPull && !C.againManual;
+        for (let i = 0; i < 160 && !settled(); i++) await sleep(25);
+        await sleep(400);                                   /* any redraw those passes asked for (250 ms) is done */
+        g.state.tab = 'home'; $main.innerHTML = 'STALE-U8';
+        await sleep(400);
+        const untouched = $main.innerHTML === 'STALE-U8';   /* control: nothing else redraws the screen meanwhile */
+        for (const f of (winHandlers.focusout || [])) f({});
+        for (let i = 0; i < 40 && $main.innerHTML === 'STALE-U8'; i++) await sleep(50);   /* the redraw waits 250 ms */
+        ok('TST-U8 a redraw skipped by the 15 s throttle is finished on focusout, even after an earlier sync finished (M12: fired, not grepped)',
+          untouched && $main.innerHTML !== 'STALE-U8', 'untouched=' + untouched + ' settled=' + settled() + ' ' + $main.innerHTML.slice(0, 60));
+      } finally { Date.now = realNow; sandbox.navigator.onLine = wasOnline; } }
     ok('TST-R4 a save in flight cannot be started twice, and a failure says so in fixed words',
       /saving|exportBusy|saveBusy/.test(srcOf('src/results.js')) && /Could not save/.test(srcOf('src/results.js')));
 

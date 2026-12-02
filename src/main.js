@@ -55,14 +55,18 @@ addEventListener('pagehide',()=>{if(cloud.user)saveSynced();});
 addEventListener('online',()=>{if(!cloud.client)cloudInit();else if(cloud.user)cloudSync();});
 addEventListener('offline',()=>{if(cloud.user)setCloud('offline');});   /* the network dropped: say so at once (U2) */
 /* out of sight for two minutes: give the realtime connection back (pauseRealtime); back in sight: sync, which reopens it */
-let hiddenT=0,lastBack=0,redrawPending=false;
+let hiddenT=0,lastBack=0,redrawPending=false,owedCount=0;
+/* A finished sync settles only the redraws owed before it started. One owed while it ran (a second return inside 15 s)
+   stays owed and is finished on the next focusout: the sync that clears it must not be one that began earlier (U8). */
+const oweRedraw=()=>{redrawPending=true;owedCount++;};
+const settleRedraw=pass=>{const owedBefore=owedCount;pass.then(()=>{if(owedCount===owedBefore)redrawPending=false;});};
 document.addEventListener('visibilitychange',()=>{
  clearTimeout(hiddenT);
  if(document.hidden){hiddenT=setTimeout(()=>{if(document.hidden)pauseRealtime();},120000);return;}
- if(!cloud.user){redrawPending=true;return;}   /* nothing will sync, so a hidden sketch change still owes a redraw (U8) */
+ if(!cloud.user){oweRedraw();return;}   /* nothing will sync, so a hidden sketch change still owes a redraw (U8) */
  /* at most once every 15 s: a page that keeps coming to the front (a pane, a stuck screen) must not sync each time */
- if(Date.now()-lastBack<15000){redrawPending=true;return;}   /* the redraw is skipped with the sync (U8) */
- lastBack=Date.now();cloudSync().then(()=>{redrawPending=false;});notifCountSoon();
+ if(Date.now()-lastBack<15000){oweRedraw();return;}   /* the redraw is skipped with the sync (U8) */
+ lastBack=Date.now();settleRedraw(cloudSync());notifCountSoon();
 });
 addEventListener('focusout',()=>{if(redrawPending&&!document.hidden){redrawPending=false;cloudRefresh();}});   /* a redraw skipped while hidden finishes as soon as the secretary clicks away (U8) */
 /* One timer, two speeds: once a minute while live updates arrive, every 20 s while they do not (refused past the
@@ -75,7 +79,7 @@ let lastPoll=Date.now();
  if(navigator.onLine===false)return;   /* nothing to reach: the desk says Offline until the network is back (U2) */
  const fallback=cloud.ready&&!cloud.blocked&&cloud.liveSt!=='SUBSCRIBED';
  if(Date.now()-lastPoll<(fallback?20000:60000)-1000)return;
- lastPoll=Date.now();cloudSync().then(()=>{redrawPending=false;});
+ lastPoll=Date.now();settleRedraw(cloudSync());
 },20000);
 if(!window.NEWSTART_NO_CLOUD)cloudInit();
 /* What the guided tour (tutorial/tour.js) may drive: a few screen changes, and whether anyone is signed in — nothing
