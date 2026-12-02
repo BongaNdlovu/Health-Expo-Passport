@@ -111,6 +111,8 @@ function expoLine(){
  const when=n==null?'date to be confirmed':(n>1?`in ${n} days`:n===1?'tomorrow':n===0?'today 🎉':`${Math.abs(n)} days ago`);
  return `${fmtDateLong(EXPO_UPCOMING.date)} · ${when}`;
 }
+/* signed in with no real expo: the practice sample must not stand in for one anywhere */
+export const noRealExpo=()=>!!(EXPO_UPCOMING.sample&&cloud.user);
 export const staffedCount=()=>volunteers.filter(v=>!needsRegistration(v)).length;
 export const hiredCountLabel=()=>`${staffedCount()}/${EXPO_UPCOMING.need} helpers`;
 export const pendingLabel=()=>{const n=volunteers.filter(needsRegistration).length;return n?` · ${n} awaiting registration`:'';};
@@ -880,7 +882,7 @@ function viewVolRegister(){
 
   <div><div class="microlabel">${v&&!needsRegistration(v)?'Update registration':'Pledge & register'}</div>
    <div class="display mt-0.5 text-[18px] font-extrabold text-[#0f2a2c]">${v&&!needsRegistration(v)?'Keep your details current':'Volunteer for the expo'}</div>
-   <p class="mt-1 text-[11px] leading-relaxed text-[#6b8187]">${esc(EXPO_UPCOMING.name)} · ${expoLine()}</p>   <!-- (V9) esc, as on line 174 -->
+   <p class="mt-1 text-[11px] leading-relaxed text-[#6b8187]">${noRealExpo()?'No Health Expo is scheduled yet. The pledge is kept for the next one.':`${esc(EXPO_UPCOMING.name)} · ${expoLine()}`}</p>   <!-- (V9) esc, as on line 174 -->
    ${v&&!needsRegistration(v)?'':`<p class="mt-1.5 text-[11.5px] font-semibold leading-snug text-[#33504f]">Only a name and a mobile number or email are needed now. Tap <b>Submit pledge</b> any time; the rest can wait until closer to the day.</p>`}</div>
 
   ${pledgeFormParts(d,'vf',STAFF_PLEDGE_ACTS)}
@@ -1096,17 +1098,22 @@ export function pickVolunteer(id){
 export function openVolSwitcher(){state.switchMode='volunteer';openSwitcher();}
 export function openVolModal(){renderVolModal();showModal('#volModal');}
 export function closeVolModal(){hideModal('#volModal');}
-/* signed in: say when the expo shown is only the built-in sample, and give admins the way to the real list (create, edit, delete) */
+/* signed in: admins get the way to the church's real expos (create, edit, delete) */
 const expoManageHTML=()=>{
- if(!cloud.user)return '';
- const can=canManageExpos();
- if(!EXPO_UPCOMING.sample&&!can)return '';
+ if(!cloud.user||!canManageExpos())return '';
  return `<div class="mt-3 rounded-[14px] bg-[#123033]/[.05] p-3 text-[11px] leading-relaxed text-[#33504f]">
-  ${EXPO_UPCOMING.sample?(can?'<b>This is a built-in sample expo</b>, so it cannot be deleted. Create your church’s own Health Expo and it replaces this one.':'<b>This is a built-in sample expo.</b> Your church’s Health Expo will show here once it is announced.'):''}
-  ${can?`<button data-action="expo-manage" class="btn btn-soft btn-tagged mt-2 w-full py-2.5 text-xs">Manage Health Expos · create, edit, delete${roleTag('admin')}</button>`:''}</div>`;
+  <button data-action="expo-manage" class="btn btn-soft btn-tagged w-full py-2.5 text-xs">Manage Health Expos · create, edit, delete${roleTag('admin')}</button></div>`;
 };
 function renderVolModal(){
  const hired=staffedCount(),need=EXPO_UPCOMING.need;
+ if(noRealExpo()){                                /* signed in, no expo coming up: say so, never the practice sample */
+  $('#volModalTitle').textContent='No Health Expo yet';
+  $('#volModalSub').textContent=`${volunteers.length} on the team list`;
+  $('#volBody').innerHTML=`<div class="modal-in rounded-[20px] border border-white/90 bg-white/85 p-4 shadow-sm">
+   <p class="text-[11.5px] leading-relaxed text-[#33504f]">Your church has no Health Expo scheduled yet. ${canManageExpos()?'Create one with the button below.':'It will show here once your church announces it.'}</p>
+   ${expoManageHTML()}</div>`;
+  return;
+ }
  $('#volModalTitle').textContent=EXPO_UPCOMING.name;
  $('#volModalSub').textContent=`${hired} of ${need} helpers pledged`;
  $('#volBody').innerHTML=`

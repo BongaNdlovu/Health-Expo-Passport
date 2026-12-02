@@ -62,9 +62,13 @@ export const HEARD={heardsocial:'Social media',heardpaper:'Newspaper',heardflyer
 
 /* ================= VOLUNTEER DATA ================= */
 /* The incoming expo every volunteer is pledging toward. Swap this each season. */
+/* The built-in practice expo, for Practice mode only (not signed in). Its name says it is a sample and its date is always
+   three weeks from today, so it can never be taken for a real Health Expo. Signed in, a church sees its own expos, or
+   "No Health Expo yet" (homeExpoState in account.js); this sample is never shown to it. */
+const inDays=n=>{const d=new Date(Date.now()+n*864e5);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
 export const EXPO_UPCOMING={
-  sample:true, id:'EXPO-2027-03', name:'SDA Community Health Expo — March',
-  venue:'Church hall & parking lot', date:'2027-03-13',
+  sample:true, id:'PRACTICE', name:'Practice Health Expo (sample)',
+  venue:'Sample venue', date:inDays(21),
   need:22, /* total helpers the expo needs */
   shifts:['07:00 setup','08:30–11:00','11:00–13:30','13:30–16:00','16:00 pack-up'],
 };

@@ -3559,9 +3559,16 @@ function makeServer() {
       const live = '2027-03-06' >= new Date().toISOString().slice(0, 10);
       ok('the Team tab headline follows the church nearest open expo (name, date, venue, helpers needed)', live ? (g.EXPO_UPCOMING.name === 'Pinetown <b>Health</b> Expo' && g.EXPO_UPCOMING.date === '2027-03-06' && g.EXPO_UPCOMING.venue === 'Church hall' && g.EXPO_UPCOMING.need === 20) : true, JSON.stringify(g.EXPO_UPCOMING));
       C.expos = undefined; g.syncExpoHeadline();
-      ok('…and goes back to the built-in expo when there is none', g.EXPO_UPCOMING.name === 'SDA Community Health Expo — March' && g.EXPO_UPCOMING.need === 22, g.EXPO_UPCOMING.name); }
+      ok('…and goes back to the built-in practice sample when there is none', g.EXPO_UPCOMING.name === 'Practice Health Expo (sample)' && g.EXPO_UPCOMING.sample === true && g.EXPO_UPCOMING.need === 22, g.EXPO_UPCOMING.name); }
+    /* the practice sample can never pass for a real, scheduled expo: it says it is a sample and is always three weeks ahead */
+    { const ahead = Math.round((new Date(g.EXPO_UPCOMING.date + 'T12:00:00') - new Date()) / 864e5);
+      ok('the practice expo is named as a sample, has no month in its name, and is dated about three weeks ahead', /\(sample\)/.test(g.EXPO_UPCOMING.name)
+        && !/January|February|March|April|May|June|July|August|September|October|November|December/.test(g.EXPO_UPCOMING.name) && ahead >= 20 && ahead <= 22, g.EXPO_UPCOMING.name + ' ' + g.EXPO_UPCOMING.date); }
     { const hadUser = C.user; C.user = C.user || { id: 'u-test' }; g.openVolModal(); const vb = $el('volBody').innerHTML;
-      ok('the expo card says when it is only the built-in sample, and gives an admin the way to create, edit and delete real expos', /built-in sample expo/.test(vb) && /data-action="expo-manage"/.test(vb), vb.slice(-300));
+      ok('signed in with no real expo, the expo card says there is none (never the practice sample) and gives an admin the way to create one', /no Health Expo scheduled yet/.test(vb) && !/Practice Health Expo/.test(vb + $el('volModalTitle').textContent) && $el('volModalTitle').textContent === 'No Health Expo yet' && /data-action="expo-manage"/.test(vb), $el('volModalTitle').textContent + ' | ' + vb.slice(-300));
+      { const rows = g.followUpRows('full'); const csv = JSON.stringify(rows);
+        g.state.volRegOpen = true; g.state.volNew = true; const keepTab = g.state.tab; g.state.tab = 'serve'; g.render(); const page = $main.innerHTML; g.state.volRegOpen = false; g.state.tab = keepTab;
+        ok('signed in with no real expo, the pledge form and the exports never name the practice sample', !/Practice Health Expo/.test(csv) && !/Practice Health Expo/.test(page), (csv.match(/Practice[^"]*/) || [''])[0]); }
       const before = C.acctTab; g.manageExpos(); await sleep(30);
       ok('…and that button opens My church (Health Expos) for a church admin', C.acctTab === 'church', C.acctTab);
       g.closeAcct(); C.user = hadUser; }

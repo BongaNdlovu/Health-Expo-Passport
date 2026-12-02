@@ -1294,13 +1294,17 @@ export function manageExpos(){
 }
 /* What the Home banner shows while signed in to a church: 'loading' (the church's expos are asked for now, not only
    when Profile opens), 'none' (no open expo coming up), 'err' (the check failed; asked again after 30 s) or 'real'.
-   Practice mode, no church yet, or a database without expos keeps the built-in sample ('sample'). */
+   Only Practice mode (not signed in) shows the built-in practice sample ('sample'). Signed in, the sample is never
+   shown: no church yet, not approved yet, or a database without expos is 'none', and an account still being read is
+   'loading'. */
 export function homeExpoState(){
- const m=cloud.acct&&cloud.acct.membership;
- if(!cloud.user||!cloud.acct||!cloud.acct.church||!m||m.status!=='approved')return 'sample';
+ if(!cloud.user)return 'sample';
+ if(!cloud.acct)return 'loading';
+ const m=cloud.acct.membership;
+ if(!cloud.acct.church||!m||m.status!=='approved')return 'none';
  const E=cloud.expos;
  if(E===undefined||(E.err==='net'&&Date.now()-(E.at||0)>30000)){loadExpos();return E&&E.err?'err':'loading';}
- if(E.err==='schema')return 'sample';
+ if(E.err==='schema')return 'none';
  if(E.err)return 'err';
  return EXPO_UPCOMING.sample?'none':'real';
 }

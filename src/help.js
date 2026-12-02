@@ -444,6 +444,7 @@ export const HELP_TOPICS = [
     { name: 'Install on a phone', items: [
       ['Install the app on this phone', 'In a browser that allows it, tap the cloud button in the header. The sheet that opens (“Sync & sign-in” in practice mode) has the Install button at the bottom. The Android app has no install button.'],
       ['iPhone', 'Open the page in Safari, tap the Share button, then Add to Home Screen.'],
+      ['Huawei phones', 'A Huawei phone in Pure Mode installs only apps checked by AppGallery, so it blocks the download from this website. Open Settings → System & updates → Pure Mode (the place can differ by model), turn off Enhanced protection, install the app, then turn it back on. The app itself asks only for internet access.'],
       ['Already installed', 'The cloud sheet says “Installed on this phone ✓”.'] ] } ] },
 
  { title: 'Your data: what is kept and what is deleted',

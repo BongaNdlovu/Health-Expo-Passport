@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · Health Expo Passport</title>
+<meta name="description" content="How the Health Expo Passport app handles the information of visitors and church health teams.">
+<style>
+ :root{--bg:#f6f8f6;--ink:#123033;--soft:#4f6870;--line:#d8e3df;--brand:#2b8074}
+ @media (prefers-color-scheme:dark){:root{--bg:#0f1a1b;--ink:#e6efed;--soft:#a9bcb9;--line:#24393b;--brand:#6cc9b8}}
+ *{box-sizing:border-box}
+ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+ main{max-width:720px;margin:0 auto;padding:32px 16px 64px}
+ h1{font-size:1.7rem;line-height:1.2;margin:0 0 4px}
+ h2{font-size:1.1rem;margin:28px 0 6px}
+ p,li{color:var(--ink)}
+ .muted{color:var(--soft);font-size:.92rem}
+ ul{padding-left:1.2rem}
+ a{color:var(--brand)}
+ hr{border:0;border-top:1px solid var(--line);margin:28px 0}
+</style>
+</head>
+<body>
+<main>
+ <h1>Privacy policy</h1>
+ <p class="muted">Health Expo Passport · Android app and website · version of 2 December 2026</p>
+
+ <p>Health Expo Passport is a tool that church health teams use at community Health Expos: they register visitors, record
+ eight simple health checks, and give each visitor a home plan. This page says what the app collects, why, who sees it,
+ and for how long. Each church that uses the app is responsible for the information its own health team records.</p>
+
+ <h2>Visitors to a Health Expo</h2>
+ <ul>
+  <li><b>What:</b> name, age, sex, contact details, the health checks and survey answers, and any prayer request.</li>
+  <li><b>Why:</b> to screen the visitor's health on the day and give them a home plan. A visitor is contacted afterwards
+   by WhatsApp, email or phone only if they agree to follow-up.</li>
+  <li><b>Consent:</b> nothing is recorded without the visitor's consent, asked on the day. A visitor under 18 needs a
+   parent or guardian to agree. Follow-up is a separate, optional choice that can be stopped at any time.</li>
+  <li><b>Who sees it:</b> only the approved health team of the visitor's church. It is never sold. If a visitor asks for
+   their plan on WhatsApp or by email, it is sent through that service.</li>
+  <li><b>How long:</b> health readings and any prayer request are deleted 7 days after the visit. If the visitor agreed to
+   follow-up, only their name and contact details are kept, for up to 2 years after their last visit.</li>
+ </ul>
+
+ <h2>Church health team members</h2>
+ <ul>
+  <li><b>What:</b> the email address and name of the account, the church it belongs to and its role, and, for a
+   volunteer pledge, the phone number or email, availability and chosen station.</li>
+  <li><b>Why:</b> to sign in, to keep each church's records apart, and to organise volunteers for an expo.</li>
+  <li><b>Deleting:</b> a member can delete their own account in the app under <b>Profile → Delete my account</b>.</li>
+ </ul>
+
+ <h2>Where the information is kept</h2>
+ <ul>
+  <li>Shared records are kept in a Supabase database hosted in the European Union (Ireland), protected by sign-in and by
+   rules that let each church see only its own records.</li>
+  <li>On the phone, the copy the app keeps is encrypted (AES-256-GCM). In the Android app the key is held by the
+   Android Keystore.</li>
+  <li>The website and app downloads are served by Cloudflare.</li>
+ </ul>
+
+ <h2>What the app does not do</h2>
+ <ul>
+  <li>No advertising and no analytics or tracking services.</li>
+  <li>The Android app asks for one permission only: internet access. It does not use the camera, microphone, location,
+   contacts or files on the phone.</li>
+ </ul>
+
+ <h2>Your rights</h2>
+ <p>Anyone may see, correct, or ask for the deletion of their information at any time, and object to its use. Visitors ask
+ the health team of the church that registered them; the consent notice in the app names that church and how to reach it.
+ Complaints may go to South Africa's Information Regulator: <a href="https://inforegulator.org.za">inforegulator.org.za</a>.</p>
+
+ <h2>Questions about the app</h2>
+ <p>Questions about the app itself (not about a church's records): <a href="mailto:healthexpopassport@gmail.com">healthexpopassport@gmail.com</a>,
+ or the project page <a href="https://github.com/BongaNdlovu/Health-Expo-Passport/issues">github.com/BongaNdlovu/Health-Expo-Passport/issues</a>.</p>
+
+ <hr>
+ <p class="muted"><a href="./">Back to Health Expo Passport</a></p>
+</main>
+</body>
+</html>

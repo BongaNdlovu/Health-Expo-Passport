@@ -632,7 +632,8 @@ function sastStamp(d=new Date()){
 /** @param {'full'|'minimal'|string} [mode] @returns {string[][]} the header row, then one row per visitor */
 export function followUpRows(mode){
  const min=mode==='minimal',stamp=sastStamp();
- const expo=EXPO_UPCOMING&&EXPO_UPCOMING.name?`${EXPO_UPCOMING.name}${EXPO_UPCOMING.date?` (${EXPO_UPCOMING.date})`:''}`:'';
+ /* a signed-in desk with no real expo writes no expo name: the practice sample is never one */
+ const expo=EXPO_UPCOMING&&EXPO_UPCOMING.name&&!(EXPO_UPCOMING.sample&&cloud.user)?`${EXPO_UPCOMING.name}${EXPO_UPCOMING.date?` (${EXPO_UPCOMING.date})`:''}`:'';
  const by=cloud.user?'Signed-in team device':'This device (practice mode)';
  /* a number as the passport shows it, '' for nothing; kept as text so a badge like 007 keeps its zeros */
  const n=v=>v==null||v===''||(typeof v==='number'&&!isFinite(v))?'':typeof v==='number'?disp(v):String(v);
@@ -754,7 +755,7 @@ export function xlsxBuild(sheets){
 }
 export function exportXLSX(mode){
  const minimal=mode==='minimal',rows=followUpRows(minimal?'minimal':'full');
- const meta=[['About this file',''],['Exported (SAST)',sastStamp()],['Expo',EXPO_UPCOMING&&EXPO_UPCOMING.name||''],['Rows',String(rows.length-1)],
+ const meta=[['About this file',''],['Exported (SAST)',sastStamp()],['Expo',EXPO_UPCOMING&&EXPO_UPCOMING.name&&!(EXPO_UPCOMING.sample&&cloud.user)?EXPO_UPCOMING.name:''],['Rows',String(rows.length-1)],
   ['Sheet',minimal?'Minimal: no names, contact details, medical history or survey':'Full follow-up sheet (contact details only when follow-up is allowed)'],
   ['Prayer requests','Not included: export the separate prayer list'],
   ['Privacy','Holds health data (POPIA special personal information). Share only with the follow-up team and delete it when you are done.']];
